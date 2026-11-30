@@ -139,3 +139,58 @@ def test_esp32_mode_reports_link_status_and_rtt(cfg):
         session.stop()
         srv.shutdown()
         emu.shutdown()
+
+
+# ------------------------------------------------------------------ 3D race
+def test_race_endpoint_shape_and_same_calls(dashboard):
+    url, _ = dashboard
+    r = json.loads(get(url + "/api/race?profile=up_peak&rate=8&duration=120&seed=3")[1])
+    assert r["algorithms"] == ["FCFS", "SCAN", "DD"]
+    assert r["labels"]["DD"] == "Same Destination Together"
+    assert r["floors"] == [0, 9] and r["cars"] == 3 and r["requests"] > 0
+    frames = r["frames"]
+    ts = [f["t"] for f in frames]
+    assert ts == sorted(ts) and ts[0] == 0.0
+    assert all(abs((b - a) - r["frame_dt"]) < 1e-6 for a, b in zip(ts, ts[1:]))
+    for f in frames:
+        assert len(f["s"]) == 3
+        for sim in f["s"]:
+            assert len(sim["c"]) == 3 and len(sim["k"]) == 4
+            for pos, door, d, riders in sim["c"]:
+                assert 0 <= pos <= 9 and 0.0 <= door <= 1.0 and d in (-1, 0, 1) and len(riders) <= 8
+            for floor, target, car in sim["w"]:
+                assert 0 <= floor <= 9 and 0 <= target <= 9 and floor != target and 0 <= car < 3
+    # every algorithm delivers the identical call list and the race stops once all have finished
+    last = frames[-1]["s"]
+    assert [s["k"][0] for s in last] == [r["requests"]] * 3
+    assert all(r["finish_time"][a] is not None for a in r["algorithms"])
+    assert ts[-1] >= max(r["finish_time"].values())
+    assert [s["requests"] for s in r["summary"]] == [r["requests"]] * 3
+
+
+def test_race_shows_waiting_and_riding_passengers(dashboard):
+    url, _ = dashboard
+    r = json.loads(get(url + "/api/race?profile=up_peak&rate=20&duration=60&seed=1")[1])
+    sims = [s for f in r["frames"] for s in f["s"]]
+    assert any(s["w"] for s in sims) and any(c[3] for s in sims for c in s["c"])
+    assert any(c[1] == 1.0 for s in sims for c in s["c"])          # doors fully open at some point
+
+
+def test_race_defaults_to_live_profile_and_validates(dashboard):
+    url, session = dashboard
+    r = json.loads(get(url + "/api/race?duration=60")[1])
+    assert r["profile"] == session.profile and r["rate"] == session.rate
+    with pytest.raises(urllib.error.HTTPError):
+        get(url + "/api/race?profile=bogus")
+    post(url + "/api/control", {"action": "reset", "traffic": False})
+    with pytest.raises(urllib.error.HTTPError):                   # manual mode, no calls yet
+        get(url + "/api/race?profile=session")
+    post(url + "/api/call", {"src": 0, "target": 7})
+    r = json.loads(get(url + "/api/race?profile=session&duration=60")[1])
+    assert r["requests"] == 1 and r["profile"] == "session"
+
+
+def test_index_has_3d_race_view(dashboard):
+    body = get(dashboard[0] + "/")[1].decode()
+    assert 'id="raceView"' in body and "three@0.128.0" in body and "ELEVATOR RACE" in body
+    assert 'id="cv"' in body and 'id="tele"' in body and "/api/export/unified.csv" in body

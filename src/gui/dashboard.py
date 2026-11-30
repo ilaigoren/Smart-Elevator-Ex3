@@ -11,6 +11,9 @@ browser polls ``GET /api/state`` ~10x per second and sends commands with
 ``POST /api/control`` (run/pause/step/reset/obstruct), ``POST /api/call``
 (manual destination calls) and ``POST /api/compare`` (FCFS vs SCAN vs DD on the
 loaded traffic).  ``GET /api/export/unified.csv`` downloads the unified output.
+``GET /api/race?profile=up_peak&rate=12&duration=300&seed=42`` runs the
+three-way lock-step race (FCFS / SCAN / DD on one request list) and returns
+the time-stepped frames replayed by the 3D race view.
 """
 from __future__ import annotations
 
@@ -20,6 +23,7 @@ import json
 import statistics
 import threading
 import time
+import urllib.parse
 import webbrowser
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -30,6 +34,7 @@ from ..core.config import ALGORITHMS, ALLOCATION_MODES, TRAFFIC_PROFILES, TRANSP
 from ..core.esp32_bridge import BridgeError
 from ..generator.request_generator import RequestGenerator
 from ..simulator.engine import Simulator, compare_algorithms
+from ..simulator.race import run_race
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -272,6 +277,41 @@ class LiveSession:
         self.last_compare = out
         return out
 
+    #: bounds for /api/race query parameters
+    RACE_DURATION = (30.0, 900.0)
+    RACE_RATE = (0.5, 60.0)
+
+    def race(self, profile: Optional[str] = None, rate: Optional[float] = None,
+             duration: Optional[float] = None, seed: Optional[int] = None,
+             frame_dt: float = 0.5) -> dict:
+        """Three-way race on one request list.
+
+        ``profile`` defaults to the live run's profile; ``"session"`` races the
+        exact calls loaded in the live run (including manual calls).
+        """
+        with self.lock:
+            cfg = self._cfg()
+            live_reqs = self.sim.requests
+            profile = profile or (self.profile if self.generate_traffic else "session")
+            rate = rate or self.rate
+        duration = min(max(float(duration or 300.0), self.RACE_DURATION[0]), self.RACE_DURATION[1])
+        rate = min(max(float(rate), self.RACE_RATE[0]), self.RACE_RATE[1])
+        frame_dt = min(max(float(frame_dt), 0.25), 2.0)
+        if profile == "session":
+            reqs = [r for r in live_reqs if r.time <= duration]
+            if not reqs:
+                raise ValueError("the live run has no calls to race; pick a traffic profile")
+        elif profile in TRAFFIC_PROFILES:
+            seed = cfg.simulation.random_seed if seed is None else int(seed)
+            reqs = RequestGenerator(cfg, profile, seed=seed, rate_per_min=rate, duration_sec=duration).generate()
+        else:
+            raise ValueError(f"unknown profile '{profile}'")
+        t0 = time.perf_counter()
+        out = run_race(cfg, reqs, frame_dt=frame_dt, duration_sec=duration)
+        out.update({"profile": profile, "rate": rate, "seed": seed,
+                    "elapsed_sec": round(time.perf_counter() - t0, 2)})
+        return out
+
     def unified_csv(self) -> str:
         with self.lock:
             return self.sim.metrics.unified_csv()
@@ -323,6 +363,16 @@ def make_handler(session: LiveSession):
             elif path == "/api/compare":
                 self._json(session.last_compare or {"error": "no comparison run yet"},
                            200 if session.last_compare else 404)
+            elif path == "/api/race":
+                q = {k: v[-1] for k, v in urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).items()}
+                try:
+                    self._send(json.dumps(session.race(
+                        q.get("profile"), float(q["rate"]) if q.get("rate") else None,
+                        float(q["duration"]) if q.get("duration") else None,
+                        int(q["seed"]) if q.get("seed") else None,
+                        float(q.get("frame_dt", 0.5))), separators=(",", ":")).encode(), "application/json")
+                except ValueError as exc:
+                    self._json({"error": str(exc)}, 400)
             else:
                 self._json({"error": "not found"}, 404)
 

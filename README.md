@@ -8,10 +8,12 @@ minimise each passenger's total time from call to arrival. It includes:
 * a **Destination Dispatch (minimum marginal cost)** allocator and two baselines, **SCAN** and **FCFS**,
 * a deterministic **building simulator** with door, transfer and acceleration physics,
 * a **traffic generator** (uniform, up-peak, down-peak, lunch),
+* a **3D elevator race** (Three.js): FCFS, SCAN and DD replay the same calls side by side in glass towers,
+  with a live HUD, playback/scrubbing and camera presets (`/api/race`),
 * a live **web GUI** with no dependencies: cabin sensor telemetry, door-fault injection, an in-browser
   **FCFS vs SCAN vs DD race**, unified CSV download and an ESP32 link/RTT indicator,
 * **ESP32 firmware** (MicroPython *and* Arduino C++) running the same algorithm over **WiFi or BLE**,
-* **132 pytest tests**, including C++/Python parity and hardware-in-the-loop via an emulator,
+* **139 pytest tests**, including C++/Python parity and hardware-in-the-loop via an emulator,
 * reproducible **benchmarks** and a results report.
 
 ![Dashboard](docs/results/dashboard.png)
