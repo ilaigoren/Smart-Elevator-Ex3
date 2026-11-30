@@ -1,0 +1,44 @@
+{
+  "building": {
+    "min_floor": 0,
+    "max_floor": 19,
+    "num_elevators": 4,
+    "lobby_floor": 0
+  },
+  "elevator": {
+    "capacity": 12,
+    "speed_floors_per_sec": 1.0,
+    "door_open_time": 2.0,
+    "door_close_time": 2.0,
+    "passenger_transfer_time": 1.0,
+    "accel_decel_delay": 2.0
+  },
+  "simulation": {
+    "duration_sec": 1800,
+    "time_step_sec": 0.05,
+    "drain": true,
+    "max_drain_sec": 3600,
+    "allocation_mode": "LOCAL",
+    "algorithm": "DD",
+    "random_seed": 42
+  },
+  "traffic": {
+    "profile": "up_peak",
+    "arrival_rate_per_min": 12.0,
+    "lunch_lobby_share": 0.5
+  },
+  "esp32": {
+    "transport": "HTTP",
+    "host": "192.168.4.1",
+    "port": 80,
+    "timeout_sec": 1.5,
+    "fallback_to_local": true,
+    "ble_device_name": "ESP32-DD-Allocator"
+  },
+  "output": {
+    "requests_csv": "data/requests.csv",
+    "stop_log_csv": "data/output_log.csv",
+    "assignments_csv": "data/output_requests.csv",
+    "summary_json": "data/output_summary.json"
+  }
+}

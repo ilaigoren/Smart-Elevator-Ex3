@@ -1,0 +1,21 @@
+{
+  "algorithm": "DD",
+  "allocation_mode": "LOCAL",
+  "requests": 380,
+  "completed": 380,
+  "avg_wait": 19.125,
+  "p95_wait": 36.249,
+  "max_wait": 59.93,
+  "avg_ride": 24.021,
+  "avg_total": 43.146,
+  "p95_total": 69.621,
+  "sum_total": 16395.67,
+  "alloc_latency_avg_ms": 0.085,
+  "alloc_latency_p95_ms": 0.121,
+  "fallbacks": 0,
+  "total_stops": 490,
+  "floors_travelled": 3330.0,
+  "max_load_seen": 6,
+  "end_time": 1837.35,
+  "eta_mae": 4.65
+}
