@@ -1,0 +1,20 @@
+{
+  "local_in_process": {
+    "requests": 131,
+    "avg_ms": 0.089,
+    "p50_ms": 0.087,
+    "p95_ms": 0.14,
+    "max_ms": 0.214,
+    "avg_total": 41.799,
+    "fallbacks": 0
+  },
+  "esp32_http_emulator_localhost": {
+    "requests": 131,
+    "avg_ms": 0.809,
+    "p50_ms": 0.778,
+    "p95_ms": 1.124,
+    "max_ms": 1.36,
+    "avg_total": 41.799,
+    "fallbacks": 0
+  }
+}

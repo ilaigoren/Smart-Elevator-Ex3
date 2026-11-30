@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+*.egg-info/
+.DS_Store
+.vscode/
+.idea/
+# local run outputs (sample copies are committed in data/)
+data/my_*.csv

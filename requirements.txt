@@ -1,0 +1,10 @@
+# Core, simulator, generator and GUI need only the Python 3.10+ standard library.
+
+# Tests
+pytest>=7.0
+
+# Benchmark charts (python -m src.benchmark); optional
+matplotlib>=3.6
+
+# BLE transport to the ESP32 (esp32.transport = "BLE"); optional
+# bleak>=0.21
