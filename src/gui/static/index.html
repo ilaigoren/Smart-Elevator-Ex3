@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Smart Elevator · Destination Dispatch</title>
+<style>
+  :root {
+    --bg: #0e1116; --panel: #161b22; --panel2: #1c232c; --line: #2a333e;
+    --text: #e6edf3; --muted: #8b98a5; --accent: #f2b84b; --good: #3fb950; --bad: #f85149;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { display: flex; align-items: center; gap: 16px; padding: 10px 18px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 16px; margin: 0; font-weight: 600; letter-spacing: .2px; }
+  header .sub { color: var(--muted); font-size: 13px; }
+  .badge { font: 600 12px var(--mono); padding: 3px 8px; border-radius: 4px; background: var(--accent); color: #1a1300; }
+  .badge.mode { background: var(--panel2); color: var(--text); border: 1px solid var(--line); }
+  .clock { margin-left: auto; font: 600 20px var(--mono); }
+  main { display: grid; grid-template-columns: 1fr 380px; height: calc(100% - 49px); }
+  #stage { position: relative; min-height: 0; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  aside { border-left: 1px solid var(--line); overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 12px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+  section h2 { margin: 0 0 10px; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: var(--muted); font-weight: 600; }
+  .row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; flex-wrap: wrap; }
+  .row:last-child { margin-bottom: 0; }
+  label { color: var(--muted); font-size: 12px; }
+  button, select, input { font: inherit; color: var(--text); background: var(--panel2); border: 1px solid var(--line);
+    border-radius: 6px; padding: 6px 10px; }
+  button { cursor: pointer; }
+  button:hover { border-color: var(--muted); }
+  button.primary { background: var(--accent); color: #1a1300; border-color: var(--accent); font-weight: 600; }
+  input[type=number] { width: 70px; }
+  input[type=range] { flex: 1; padding: 0; accent-color: var(--accent); }
+  .metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .metric { background: var(--panel2); border-radius: 6px; padding: 8px 10px; }
+  .metric .v { font: 600 20px var(--mono); }
+  .metric .k { color: var(--muted); font-size: 11px; }
+  table { width: 100%; border-collapse: collapse; font: 12px var(--mono); }
+  th { text-align: left; color: var(--muted); font-weight: 500; padding: 3px 4px; border-bottom: 1px solid var(--line); }
+  td { padding: 3px 4px; border-bottom: 1px solid #1f262f; white-space: nowrap; }
+  .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+  .ev-pick { color: var(--accent); } .ev-drop { color: var(--good); }
+  #toast { position: absolute; left: 16px; bottom: 16px; background: var(--panel2); border: 1px solid var(--line);
+    padding: 8px 12px; border-radius: 6px; opacity: 0; transition: opacity .3s; font: 12px var(--mono); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Smart Elevator Allocation</h1>
+  <span class="sub">Destination Dispatch simulator</span>
+  <span class="badge" id="algoBadge">DD</span>
+  <span class="badge mode" id="modeBadge">LOCAL</span>
+  <span class="clock" id="clock">0.0 s</span>
+</header>
+<main>
+  <div id="stage"><canvas id="cv"></canvas><div id="toast"></div></div>
+  <aside>
+    <section>
+      <h2>Simulation</h2>
+      <div class="row">
+        <button class="primary" id="btnRun">Start</button>
+        <button id="btnStep" title="advance 1 simulated second">Step 1 s</button>
+        <button id="btnReset">Reset</button>
+      </div>
+      <div class="row"><label>Speed</label><input type="range" id="speed" min="0" max="100" value="35"><span id="speedLbl" style="font-family:var(--mono);width:48px;text-align:right">5×</span></div>
+      <div class="row">
+        <label>Algorithm</label>
+        <select id="algo"><option>DD</option><option>SCAN</option><option>FCFS</option></select>
+        <label>Traffic</label>
+        <select id="profile">
+          <option value="up_peak">Up-peak</option><option value="down_peak">Down-peak</option>
+          <option value="lunch">Lunch</option><option value="uniform">Uniform</option>
+          <option value="manual">Manual only</option>
+        </select>
+      </div>
+      <div class="row"><label>Arrivals / min</label><input type="number" id="rate" min="0.5" step="0.5" value="12">
+        <span class="sub" style="font-size:12px;color:var(--muted)">applied on Reset</span></div>
+    </section>
+    <section>
+      <h2>Destination call</h2>
+      <div class="row">
+        <label>From</label><select id="src"></select>
+        <label>To</label><select id="dst"></select>
+        <button class="primary" id="btnCall">Call</button>
+      </div>
+    </section>
+    <section>
+      <h2>Live metrics</h2>
+      <div class="metrics">
+        <div class="metric"><div class="v" id="mWait">–</div><div class="k">avg wait (s)</div></div>
+        <div class="metric"><div class="v" id="mTotal">–</div><div class="k">avg total time (s)</div></div>
+        <div class="metric"><div class="v" id="mDone">–</div><div class="k">completed / requests</div></div>
+        <div class="metric"><div class="v" id="mSum">–</div><div class="k">total travel time (s)</div></div>
+        <div class="metric"><div class="v" id="mP95">–</div><div class="k">p95 wait (s)</div></div>
+        <div class="metric"><div class="v" id="mStops">–</div><div class="k">stops made</div></div>
+      </div>
+    </section>
+    <section>
+      <h2>Cars</h2>
+      <table><thead><tr><th>Car</th><th>Floor</th><th>Phase</th><th>Load</th><th>Queued stops</th></tr></thead>
+        <tbody id="cars"></tbody></table>
+    </section>
+    <section>
+      <h2>Stop log</h2>
+      <table><thead><tr><th>t (s)</th><th>Car</th><th>Fl</th><th>Action</th><th>Req</th><th>Wait</th></tr></thead>
+        <tbody id="events"></tbody></table>
+    </section>
+  </aside>
+</main>
+<script>
+const COLORS = ["#f2b84b", "#58a6ff", "#3fb950", "#d2a8ff", "#ff7b72", "#79c0ff", "#ffa657", "#56d4dd"];
+const carName = i => String.fromCharCode(65 + i);
+const $ = id => document.getElementById(id);
+const cv = $("cv"), ctx = cv.getContext("2d");
+let prev = null, cur = null, curAt = 0, floorsInit = false;
+
+const speedFromSlider = v => { const s = Math.pow(10, v / 50); return s < 10 ? Math.round(s * 2) / 2 : Math.round(s); }; // 1x..100x
+const sliderFromSpeed = s => Math.round(50 * Math.log10(s));
+
+async function api(path, body) {
+  const r = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body) } : {});
+  return r.json();
+}
+function toast(msg) { const t = $("toast"); t.textContent = msg; t.style.opacity = 1; clearTimeout(t._h);
+  t._h = setTimeout(() => t.style.opacity = 0, 1800); }
+
+async function poll() {
+  try {
+    const s = await api("/api/state");
+    prev = cur; cur = s; curAt = performance.now();
+    if (!floorsInit) initControls(s);
+    updatePanels(s);
+  } catch (e) { /* server restarting */ }
+  setTimeout(poll, 100);
+}
+
+function initControls(s) {
+  floorsInit = true;
+  const [lo, hi] = s.floors;
+  for (const sel of [$("src"), $("dst")]) {
+    sel.innerHTML = "";
+    for (let f = hi; f >= lo; f--) sel.add(new Option(f === lo ? `${f} (L)` : f, f));
+  }
+  $("src").value = lo; $("dst").value = Math.min(hi, lo + 5);
+  $("algo").value = s.algorithm;
+  $("profile").value = s.session.traffic ? s.session.profile : "manual";
+  $("rate").value = s.session.rate;
+  $("speed").value = sliderFromSpeed(s.session.speed);
+  $("speedLbl").textContent = s.session.speed + "×";
+}
+
+function updatePanels(s) {
+  $("clock").textContent = s.time.toFixed(1) + " s";
+  $("algoBadge").textContent = s.algorithm;
+  $("modeBadge").textContent = s.mode;
+  $("btnRun").textContent = s.session.running ? "Pause" : (s.session.finished ? "Finished" : "Start");
+  if (document.activeElement !== $("speed")) {
+    $("speed").value = sliderFromSpeed(s.session.speed);
+    $("speedLbl").textContent = s.session.speed + "×";
+  }
+  const m = s.metrics;
+  $("mWait").textContent = m.completed ? m.avg_wait.toFixed(1) : "–";
+  $("mTotal").textContent = m.completed ? m.avg_total.toFixed(1) : "–";
+  $("mDone").textContent = `${m.completed} / ${m.requests}`;
+  $("mSum").textContent = m.sum_total.toFixed(0);
+  $("mP95").textContent = m.completed ? m.p95_wait.toFixed(1) : "–";
+  $("mStops").textContent = m.total_stops ?? 0;
+  $("cars").innerHTML = s.elevators.map(e => `<tr>
+    <td><span class="swatch" style="background:${COLORS[e.id % COLORS.length]}"></span>${carName(e.id)}</td>
+    <td>${e.pos.toFixed(1)}</td><td>${e.phase.replace("DOORS_", "DOOR ")}</td>
+    <td>${e.load}/${e.capacity}</td><td>${e.stops.join(" ") || "–"}</td></tr>`).join("");
+  $("events").innerHTML = s.events.map(ev => `<tr>
+    <td>${ev.t.toFixed(1)}</td><td>${carName(ev.car)}</td><td>${ev.floor}</td>
+    <td class="${ev.action === "PICKUP" ? "ev-pick" : "ev-drop"}">${ev.action}</td>
+    <td>#${ev.rid}</td><td>${ev.wait.toFixed(1)}</td></tr>`).join("");
+}
+
+function lerpPos(id) {
+  const c = cur.elevators[id];
+  if (!prev || !prev.elevators[id]) return c.pos;
+  const a = Math.min(1, (performance.now() - curAt) / 100);
+  return prev.elevators[id].pos + (c.pos - prev.elevators[id].pos) * a;
+}
+
+function arrow(x, y, dir, color) {
+  ctx.fillStyle = color; ctx.beginPath();
+  if (dir > 0) { ctx.moveTo(x, y - 5); ctx.lineTo(x + 6, y + 4); ctx.lineTo(x - 6, y + 4); }
+  else if (dir < 0) { ctx.moveTo(x, y + 5); ctx.lineTo(x + 6, y - 4); ctx.lineTo(x - 6, y - 4); }
+  else { ctx.rect(x - 4, y - 4, 8, 8); }
+  ctx.fill();
+}
+
+function draw() {
+  requestAnimationFrame(draw);
+  if (!cur) return;
+  const dpr = window.devicePixelRatio || 1;
+  const W = cv.clientWidth, H = cv.clientHeight;
+  if (cv.width !== W * dpr || cv.height !== H * dpr) { cv.width = W * dpr; cv.height = H * dpr; }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+
+  const [lo, hi] = cur.floors, nF = hi - lo + 1, nE = cur.elevators.length;
+  const top = 24, bottom = 16, left = 46;
+  const fh = (H - top - bottom) / nF;
+  const waitW = Math.min(260, Math.max(140, W * 0.28));
+  const shaftGap = 14;
+  const shaftW = Math.max(46, Math.min(96, (W - left - waitW - 30 - shaftGap * nE) / nE));
+  const shaftsX = left + waitW + 20;
+  const yOf = f => top + (hi - f) * fh;      // top edge of floor row
+
+  // floor rows
+  ctx.font = "12px ui-monospace, Menlo, monospace"; ctx.textBaseline = "middle";
+  for (let f = lo; f <= hi; f++) {
+    const y = yOf(f);
+    ctx.fillStyle = (f - lo) % 2 ? "#12171d" : "#0e1116";
+    ctx.fillRect(0, y, W, fh);
+    ctx.fillStyle = f === lo ? "#f2b84b" : "#8b98a5";
+    ctx.textAlign = "right"; ctx.fillText(f === lo ? `L ${f}` : f, left - 10, y + fh / 2);
+  }
+  ctx.fillStyle = "#8b98a5"; ctx.textAlign = "left"; ctx.font = "11px system-ui, sans-serif";
+  ctx.fillText("WAITING  (destination · car)", left, 12);
+
+  // waiting passengers per floor
+  const chipW = 38, chipH = Math.min(18, fh - 6);
+  ctx.font = `${Math.min(11, chipH - 4)}px ui-monospace, Menlo, monospace`;
+  for (const [fl, list] of Object.entries(cur.waiting)) {
+    const y = yOf(+fl) + (fh - chipH) / 2;
+    const maxChips = Math.floor((waitW - 10) / (chipW + 4));
+    list.slice(0, maxChips).forEach(([tgt, car], i) => {
+      const x = left + i * (chipW + 4);
+      ctx.fillStyle = COLORS[car % COLORS.length] + "33"; ctx.strokeStyle = COLORS[car % COLORS.length];
+      ctx.beginPath(); ctx.roundRect(x, y, chipW, chipH, 4); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = "#e6edf3"; ctx.textAlign = "center";
+      ctx.fillText(`${tgt > +fl ? "↑" : "↓"}${tgt}·${carName(car)}`, x + chipW / 2, y + chipH / 2 + 1);
+    });
+    if (list.length > maxChips) {
+      ctx.fillStyle = "#8b98a5"; ctx.textAlign = "left";
+      ctx.fillText(`+${list.length - maxChips}`, left + maxChips * (chipW + 4), y + chipH / 2);
+    }
+  }
+
+  // shafts and cars
+  cur.elevators.forEach((e, i) => {
+    const x = shaftsX + i * (shaftW + shaftGap), color = COLORS[i % COLORS.length];
+    ctx.fillStyle = "#0a0d11"; ctx.fillRect(x, top, shaftW, nF * fh);
+    ctx.strokeStyle = "#2a333e"; ctx.strokeRect(x + .5, top + .5, shaftW - 1, nF * fh - 1);
+    ctx.fillStyle = color; ctx.textAlign = "center"; ctx.font = "600 12px system-ui, sans-serif";
+    ctx.fillText(carName(i), x + shaftW / 2, 12);
+    // queued stops
+    for (const s of e.stops) {
+      const y = yOf(s) + fh / 2;
+      ctx.fillStyle = color; ctx.beginPath(); ctx.arc(x + 5, y, 3, 0, 7); ctx.fill();
+    }
+    // car
+    const pos = lerpPos(i), cy = yOf(pos) + fh * 0.1, ch = fh * 0.8, cx = x + 10, cw = shaftW - 16;
+    ctx.fillStyle = "#1c232c"; ctx.strokeStyle = color; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.roundRect(cx, cy, cw, ch, 3); ctx.fill(); ctx.stroke(); ctx.lineWidth = 1;
+    // doors
+    const open = e.door === "OPEN" ? 1 : (e.door === "OPENING" || e.door === "CLOSING") ? .5 : 0;
+    const gap = (cw - 6) * 0.5 * open;
+    ctx.fillStyle = color + "55";
+    ctx.fillRect(cx + 3, cy + 3, (cw - 6) / 2 - gap / 2, ch - 6);
+    ctx.fillRect(cx + cw / 2 + gap / 2, cy + 3, (cw - 6) / 2 - gap / 2, ch - 6);
+    // load bar + text
+    const lf = e.load / e.capacity;
+    ctx.fillStyle = lf >= 1 ? "#f85149" : color;
+    ctx.fillRect(cx + 3, cy + ch - 5, (cw - 6) * lf, 3);
+    ctx.fillStyle = "#e6edf3"; ctx.font = `600 ${Math.max(9, Math.min(12, ch * 0.45))}px ui-monospace, monospace`;
+    ctx.fillText(`${e.load}/${e.capacity}`, cx + cw / 2, cy + ch / 2);
+    arrow(x + shaftW - 7 - 0, cy - 6 < top ? cy + ch + 8 : cy - 7, e.dir, color);
+  });
+}
+
+// ---------------------------------------------------------------- controls
+$("btnRun").onclick = async () => {
+  const running = cur && cur.session.running;
+  await api("/api/control", { action: running ? "pause" : "start" });
+};
+$("btnStep").onclick = () => api("/api/control", { action: "step" });
+$("btnReset").onclick = async () => {
+  const p = $("profile").value;
+  await api("/api/control", { action: "reset", algorithm: $("algo").value,
+    profile: p === "manual" ? undefined : p, traffic: p !== "manual", rate: +$("rate").value });
+  prev = null; toast(`reset · ${$("algo").value} · ${p}`);
+};
+$("algo").onchange = $("btnReset").onclick;
+$("profile").onchange = $("btnReset").onclick;
+$("speed").oninput = () => {
+  const s = speedFromSlider(+$("speed").value);
+  $("speedLbl").textContent = s + "×";
+  api("/api/control", { speed: s });
+};
+$("btnCall").onclick = async () => {
+  const src = +$("src").value, target = +$("dst").value;
+  if (src === target) { toast("origin and destination must differ"); return; }
+  const r = await api("/api/call", { src, target });
+  if (r.error) toast(r.error); else toast(`call #${r.request_id}: ${src} → ${target}`);
+};
+
+poll();
+requestAnimationFrame(draw);
+</script>
+</body>
+</html>
