@@ -8,9 +8,10 @@ minimise each passenger's total time from call to arrival. It includes:
 * a **Destination Dispatch (minimum marginal cost)** allocator and two baselines, **SCAN** and **FCFS**,
 * a deterministic **building simulator** with door, transfer and acceleration physics,
 * a **traffic generator** (uniform, up-peak, down-peak, lunch),
-* a live **web GUI** with no dependencies,
+* a live **web GUI** with no dependencies: cabin sensor telemetry, door-fault injection, an in-browser
+  **FCFS vs SCAN vs DD race**, unified CSV download and an ESP32 link/RTT indicator,
 * **ESP32 firmware** (MicroPython *and* Arduino C++) running the same algorithm over **WiFi or BLE**,
-* **109 pytest tests**, including C++/Python parity and hardware-in-the-loop via an emulator,
+* **132 pytest tests**, including C++/Python parity and hardware-in-the-loop via an emulator,
 * reproducible **benchmarks** and a results report.
 
 ![Dashboard](docs/results/dashboard.png)
@@ -24,6 +25,8 @@ pip install -r requirements.txt                        # pytest + matplotlib (co
 python -m src.main compare --profile up_peak           # DD vs SCAN vs FCFS on the same traffic
 python -m src.main run                                 # one run with data/sim_config.json → data/output_*.csv
 python -m src.gui.dashboard --open                     # live GUI at http://127.0.0.1:8765
+python tools/esp32_emulator.py --port 8080 &           # (optional) firmware emulator for HIL
+python -m src.gui.dashboard --mode ESP32 --esp32-host 127.0.0.1 --esp32-port 8080   # GUI driven by the ESP32
 python -m pytest                                       # full test suite (~5 s)
 python -m src.benchmark                                # regenerate docs/results (~25 s)
 ```
@@ -49,7 +52,8 @@ Full analysis, including the trade-offs, is in [`docs/results_and_conclusion.md`
 │   ├── requests_<profile>.csv     sample traffic (time,src,target)
 │   ├── output_log.csv             stop-by-stop log (timestamp,elevator_id,floor,action,request_id,wait_time,total_time)
 │   ├── output_requests.csv        requests enriched with elevator_id, pickup/dropoff, predicted ETA, latency
-│   └── output_summary.json        KPIs of the last run
+│   ├── output_summary.json        KPIs of the last run
+│   └── unified_simulation_output.csv  Req. #10: requests (time,src,target,elevator_id) + interleaved STOP events
 ├── docs/
 │   ├── optimization_problem.md    formal model: state, decisions, objective, constraints
 │   ├── HLD.md                     architecture, data flow PC ↔ ESP32 (Mermaid)

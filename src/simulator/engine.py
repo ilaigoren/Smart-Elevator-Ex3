@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterable, Optional
+from pathlib import Path
+from typing import Iterable, Optional, Sequence
 
 from ..core import dd_core
 from ..core.allocator import Allocator, make_allocator
 from ..core.building import Building
-from ..core.config import SimConfig
+from ..core.config import ALGORITHMS, SimConfig
 from ..core.esp32_bridge import HardwareBridge, make_bridge
 from ..core.metrics import MetricsLogger
 from ..core.models import CallRequest, Passenger
@@ -20,6 +21,18 @@ class SimulationResult:
     metrics: MetricsLogger
     building: Building
     end_time: float
+
+    def write_outputs(self, output) -> dict[str, Path]:
+        """Write every output file named in ``cfg.output`` (or the given OutputSpec):
+        stop log, enriched request list, KPI summary and the unified CSV."""
+        o = output  # OutputSpec
+        m = self.metrics
+        return {
+            "stop_log": m.write_stop_log(o.stop_log_csv),
+            "assignments": m.write_assignments(o.assignments_csv),
+            "summary": m.write_summary(self.summary, o.summary_json),
+            "unified": m.write_unified(o.unified_csv),
+        }
 
 
 class Simulator:
@@ -56,6 +69,17 @@ class Simulator:
         self._next_id += 1
         self._pending.insert(self._cursor, r)
         return r
+
+    @property
+    def requests(self) -> list[CallRequest]:
+        """Every call known to the run (scheduled + manually injected), by time."""
+        return list(self._pending)
+
+    def set_door_obstruction(self, elevator_id: int, obstructed: bool) -> None:
+        """Fault injection: raise/clear the door-obstruction alarm of one car."""
+        if not (0 <= elevator_id < len(self.building)):
+            raise ValueError(f"no elevator {elevator_id}")
+        self.building.elevator(elevator_id).set_door_obstructed(obstructed)
 
     def _dispatch(self, r: CallRequest) -> None:
         p = Passenger(r)
@@ -106,6 +130,7 @@ class Simulator:
         errs = [abs(p.dropoff_time - p.predicted_arrival) for p in self.metrics.completed
                 if p.predicted_arrival is not None]
         summary["eta_mae"] = round(sum(errs) / len(errs), 3) if errs else None
+        summary["obstructed_time"] = round(sum(e.obstructed_time for e in self.building), 3)
         return SimulationResult(summary, self.metrics, self.building, self.now)
 
     def view(self) -> dict:
@@ -125,3 +150,32 @@ class Simulator:
                                             self.cfg.simulation.allocation_mode),
             "upcoming": len(self._pending) - self._cursor,
         }
+
+
+#: KPIs reported by :func:`compare_algorithms` and the improvement table
+COMPARE_KPIS = ("avg_wait", "avg_total", "total_stops")
+
+
+def _improvement(dd: float, base: float) -> Optional[float]:
+    """Percent reduction of DD relative to ``base`` (positive = DD better)."""
+    if not base:
+        return None
+    return round(100.0 * (base - dd) / base, 1)
+
+
+def compare_algorithms(cfg: SimConfig, requests: Sequence[CallRequest],
+                       algorithms: Sequence[str] = ALGORITHMS) -> dict:
+    """Run the *same* request list through each algorithm (LOCAL allocation)
+    and return the summaries plus DD's % improvement over each baseline."""
+    reqs = list(requests)
+    rows = []
+    for algo in algorithms:
+        c = cfg.with_overrides(simulation={"algorithm": algo, "allocation_mode": "LOCAL"})
+        rows.append(Simulator(c, reqs).run().summary)
+    by_algo = {r["algorithm"]: r for r in rows}
+    improvement: dict[str, dict[str, Optional[float]]] = {}
+    if "DD" in by_algo:
+        for base in (a for a in algorithms if a != "DD"):
+            improvement[base] = {k: _improvement(by_algo["DD"].get(k) or 0.0, by_algo[base].get(k) or 0.0)
+                                 for k in COMPARE_KPIS}
+    return {"requests": len(reqs), "results": rows, "dd_improvement_pct": improvement}

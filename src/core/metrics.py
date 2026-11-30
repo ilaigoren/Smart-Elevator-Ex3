@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import csv
+import io
 import json
 import statistics
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import IO, Iterable, Optional
 
 from .models import AllocationResult, Passenger, StopEvent
 
@@ -13,6 +14,10 @@ STOP_LOG_FIELDS = ["timestamp", "elevator_id", "floor", "action", "request_id", 
 ASSIGNMENT_FIELDS = ["request_id", "time", "src", "target", "elevator_id", "pickup_time",
                      "dropoff_time", "wait_time", "total_time", "predicted_arrival", "alloc_source",
                      "alloc_latency_ms"]
+#: Requirement #10 - one file holding the input request list (time, src, target)
+#: enriched with the allocated car, interleaved chronologically with every stop.
+UNIFIED_FIELDS = ["event_type", "time", "src", "target", "elevator_id", "timestamp", "floor", "action",
+                  "request_id", "wait_time", "total_time"]
 
 
 def _pct(values: list[float], q: float) -> float:
@@ -80,7 +85,7 @@ class MetricsLogger:
     def write_stop_log(self, path: str | Path) -> Path:
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        events = sorted(self.stop_events, key=lambda e: (e.timestamp, e.elevator_id, e.action.value != "DROPOFF"))
+        events = self._sorted_stops()
         with path.open("w", newline="", encoding="utf-8") as fh:
             w = csv.writer(fh)
             w.writerow(STOP_LOG_FIELDS)
@@ -104,6 +109,53 @@ class MetricsLogger:
                 w.writerow([p.rid, fmt(p.request.time), p.request.src, p.request.target, p.elevator_id,
                             fmt(p.pickup_time), fmt(p.dropoff_time), fmt(p.wait_time), fmt(p.total_time),
                             fmt(p.predicted_arrival), a.source if a else "", fmt(a.latency_ms) if a else ""])
+        return path
+
+    def _sorted_stops(self) -> list[StopEvent]:
+        return sorted(self.stop_events, key=lambda e: (e.timestamp, e.elevator_id, e.action.value != "DROPOFF"))
+
+    def unified_rows(self) -> list[list]:
+        """Rows of the unified output, ordered by ``timestamp``.
+
+        * ``REQUEST`` rows carry ``time, src, target`` exactly as in the input
+          request list plus the allocated ``elevator_id`` (``timestamp`` = ``time``).
+        * ``STOP`` rows carry ``timestamp, elevator_id, floor, action`` and the
+          request they served; ``time/src/target`` are left empty.
+
+        Filtering ``event_type == REQUEST`` and keeping ``time,src,target``
+        reproduces the input file.  At equal timestamps a REQUEST precedes STOPs.
+        """
+        def fmt(x: Optional[float]) -> str:
+            return "" if x is None else f"{x:.3f}"
+
+        keyed: list[tuple[tuple, list]] = []
+        for p in self.passengers.values():
+            r = p.request
+            keyed.append(((r.time, 0, r.request_id, 0),
+                          ["REQUEST", fmt(r.time), r.src, r.target, p.elevator_id, fmt(r.time), "", "",
+                           r.request_id, "", ""]))
+        for i, e in enumerate(self._sorted_stops()):
+            keyed.append(((e.timestamp, 1, i, 0),
+                          ["STOP", "", "", "", e.elevator_id, fmt(e.timestamp), e.floor, e.action.value,
+                           e.request_id, fmt(e.wait_time), fmt(e.total_time)]))
+        keyed.sort(key=lambda kv: kv[0])
+        return [row for _, row in keyed]
+
+    def write_unified_to(self, fh: IO[str]) -> None:
+        w = csv.writer(fh, lineterminator="\n")
+        w.writerow(UNIFIED_FIELDS)
+        w.writerows(self.unified_rows())
+
+    def unified_csv(self) -> str:
+        buf = io.StringIO()
+        self.write_unified_to(buf)
+        return buf.getvalue()
+
+    def write_unified(self, path: str | Path) -> Path:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("w", newline="", encoding="utf-8") as fh:
+            self.write_unified_to(fh)
         return path
 
     @staticmethod

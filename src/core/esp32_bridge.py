@@ -50,6 +50,17 @@ def build_payload(request: CallRequest, states: Sequence[dict], params: dict) ->
     return {"req": request.to_wire(), "elevators": list(states), "params": dict(params)}
 
 
+def healthy_states(states: Sequence[dict]) -> list[dict]:
+    """Wire-format states the board may choose from.
+
+    Cars with an active door-obstruction alarm are withheld (the firmware has
+    no notion of faults) unless every car is faulted.  The local-only
+    ``obstructed`` key is stripped so the wire format stays unchanged.
+    """
+    ok = [s for s in states if not s.get("obstructed")] or list(states)
+    return [{k: v for k, v in s.items() if k != "obstructed"} for s in ok]
+
+
 def parse_response(raw: bytes | str, states: Sequence[dict]) -> tuple[int, list[float]]:
     data = json.loads(raw)
     eid = int(data["elevator_id"])
@@ -119,10 +130,11 @@ class _RemoteBridge(HardwareBridge):
         if self._skip > 0 and self.fallback is not None:   # board considered offline
             self._skip -= 1
             return self._fallback(request, states, t0)
-        payload = json.dumps(build_payload(request, states, self.params), separators=(",", ":")).encode()
+        wire_states = healthy_states(states)
+        payload = json.dumps(build_payload(request, wire_states, self.params), separators=(",", ":")).encode()
         try:
             raw = self._exchange(payload)
-            eid, costs = parse_response(raw, states)
+            eid, costs = parse_response(raw, wire_states)
             self._consecutive_failures = 0
             return AllocationResult(eid, (time.perf_counter() - t0) * 1000.0, self.source, costs)
         except Exception as exc:  # network errors, timeouts, bad JSON

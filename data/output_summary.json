@@ -10,12 +10,13 @@
   "avg_total": 43.146,
   "p95_total": 69.621,
   "sum_total": 16395.67,
-  "alloc_latency_avg_ms": 0.085,
-  "alloc_latency_p95_ms": 0.121,
+  "alloc_latency_avg_ms": 0.062,
+  "alloc_latency_p95_ms": 0.085,
   "fallbacks": 0,
   "total_stops": 490,
   "floors_travelled": 3330.0,
   "max_load_seen": 6,
   "end_time": 1837.35,
-  "eta_mae": 4.65
+  "eta_mae": 4.65,
+  "obstructed_time": 0.0
 }

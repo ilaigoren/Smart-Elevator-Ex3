@@ -39,6 +39,7 @@
     "requests_csv": "data/requests.csv",
     "stop_log_csv": "data/output_log.csv",
     "assignments_csv": "data/output_requests.csv",
-    "summary_json": "data/output_summary.json"
+    "summary_json": "data/output_summary.json",
+    "unified_csv": "data/unified_simulation_output.csv"
   }
 }

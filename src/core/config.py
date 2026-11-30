@@ -87,6 +87,7 @@ class OutputSpec:
     stop_log_csv: str = "data/output_log.csv"
     assignments_csv: str = "data/output_requests.csv"
     summary_json: str = "data/output_summary.json"
+    unified_csv: str = "data/unified_simulation_output.csv"
 
 
 @dataclass(frozen=True)

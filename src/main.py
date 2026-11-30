@@ -14,7 +14,7 @@ from typing import Optional
 
 from .core.config import ALGORITHMS, ALLOCATION_MODES, TRAFFIC_PROFILES, SimConfig
 from .generator.request_generator import RequestGenerator, read_requests, write_requests
-from .simulator.engine import Simulator
+from .simulator.engine import Simulator, compare_algorithms
 
 KEYS = ["algorithm", "requests", "completed", "avg_wait", "p95_wait", "avg_ride", "avg_total",
         "total_stops", "floors_travelled", "eta_mae", "alloc_latency_avg_ms", "fallbacks"]
@@ -68,24 +68,24 @@ def cmd_run(a: argparse.Namespace) -> None:
         res = sim.run()
     finally:
         sim.bridge.close()
-    m, o = res.metrics, cfg.output
-    m.write_stop_log(o.stop_log_csv)
-    m.write_assignments(o.assignments_csv)
-    m.write_summary(res.summary, o.summary_json)
+    paths = res.write_outputs(cfg.output)
     _print_table([res.summary])
-    print(f"\nstop log      -> {o.stop_log_csv}\nassignments   -> {o.assignments_csv}\nsummary       -> {o.summary_json}")
+    print()
+    for label, path in paths.items():
+        print(f"{label:12s}  -> {path.as_posix()}")
 
 
 def cmd_compare(a: argparse.Namespace) -> None:
     cfg = _config(a)
     reqs = _requests(cfg, a.requests)
-    rows = []
-    for algo in ALGORITHMS:
-        c = cfg.with_overrides(simulation={"algorithm": algo, "allocation_mode": "LOCAL"})
-        rows.append(Simulator(c, reqs).run().summary)
+    cmp = compare_algorithms(cfg, reqs)
     print(f"profile={cfg.traffic.profile} rate={cfg.traffic.arrival_rate_per_min}/min "
           f"requests={len(reqs)} cars={cfg.building.num_elevators}\n")
-    _print_table(rows)
+    _print_table(cmp["results"])
+    print()
+    for base, imp in cmp["dd_improvement_pct"].items():
+        print(f"DD vs {base:4s} (change, negative = DD better): " + "  ".join(
+            f"{k} {-v:+.1f}%" if v is not None else f"{k} n/a" for k, v in imp.items()))
 
 
 def main(argv: Optional[list[str]] = None) -> None:

@@ -17,6 +17,15 @@ from . import dd_core
 from .models import CallRequest
 from .routing import CollectivePolicy, RoutingPolicy, SequentialPolicy
 
+#: cost added for a car whose door-obstruction alarm is active.  Large enough
+#: that a faulted car is only chosen when *every* car is faulted, finite so the
+#: ranking among faulted cars still follows the real cost.
+OBSTRUCTED_PENALTY = 1.0e6
+
+
+def apply_fault_penalty(costs: list[float], states: Sequence[dict]) -> list[float]:
+    return [c + OBSTRUCTED_PENALTY if s.get("obstructed") else c for c, s in zip(costs, states)]
+
 
 class Allocator(ABC):
     """Chooses an elevator for each incoming destination call."""
@@ -39,7 +48,7 @@ class Allocator(ABC):
         """Return the id of the chosen car (ties -> lowest id)."""
         if not states:
             raise ValueError("no elevators available")
-        costs = self.costs(request, states)
+        costs = apply_fault_penalty(self.costs(request, states), states)
         self.last_costs = costs
         best = 0
         for i in range(1, len(costs)):
@@ -50,7 +59,11 @@ class Allocator(ABC):
 
 class DestinationDispatchAllocator(Allocator):
     """Minimum marginal cost: insert the call into every car's predicted route
-    and pick the car whose *total* passenger time grows the least."""
+    and pick the car whose *total* passenger time grows the least.
+
+    A car reporting a door obstruction receives :data:`OBSTRUCTED_PENALTY`
+    (applied in :meth:`Allocator.select`, so the baselines honour it too) and
+    therefore gets no new calls until the alarm is cleared."""
 
     name = "DD"
     routing_policy = CollectivePolicy

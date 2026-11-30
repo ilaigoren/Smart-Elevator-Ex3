@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import random
 from typing import Callable, Optional
 
 from .config import ElevatorSpec
@@ -10,6 +11,22 @@ from .routing import CollectivePolicy, RoutingPolicy
 
 _TOL = 1e-9
 EventSink = Callable[[StopEvent], None]
+
+# --- simulated cabin sensors ---------------------------------------------
+#: mean / std-dev / clamp range of a passenger's body mass (kg)
+PASSENGER_KG_MEAN, PASSENGER_KG_SD, PASSENGER_KG_RANGE = 75.0, 12.0, (40.0, 130.0)
+#: rated load per capacity slot (EN 81-20 uses 75 kg per person)
+RATED_KG_PER_PERSON = 75.0
+#: vibration (RMS, m/s^2) - baseline, extra at full speed, extra while doors move
+VIB_IDLE, VIB_PER_SPEED, VIB_DOORS, VIB_NOISE = 0.02, 0.12, 0.05, 0.01
+VIB_ALERT = 0.25
+
+
+def passenger_weight(rid: int) -> float:
+    """Deterministic pseudo-random body mass for request ``rid`` (reproducible runs)."""
+    w = random.Random(rid * 7919 + 17).gauss(PASSENGER_KG_MEAN, PASSENGER_KG_SD)
+    lo, hi = PASSENGER_KG_RANGE
+    return round(min(hi, max(lo, w)), 1)
 
 
 class Elevator:
@@ -47,10 +64,15 @@ class Elevator:
         self._plan: Optional[tuple[list[Passenger], list[Passenger], int]] = None
         self._last_transfers: int = 0
 
+        # fault injection: light-curtain / door-edge obstruction
+        self.door_obstructed: bool = False
+        self._vib_rng = random.Random(1000 + elevator_id)
+
         # statistics
         self.floors_travelled: float = 0.0
         self.stops_made: int = 0
         self.max_load_seen: int = 0
+        self.obstructed_time: float = 0.0
 
     # ------------------------------------------------------------- queries
     @property
@@ -118,6 +140,57 @@ class Elevator:
             "cap": s.capacity,
             "riders": riders,
             "waiting": waiting,
+            # local-only fault flag (stripped by remote bridges before hitting the wire)
+            "obstructed": self.door_obstructed,
+        }
+
+    # ------------------------------------------------------------- sensors
+    def current_speed(self) -> float:
+        """Signed car speed in floors/s as an encoder would report it.
+
+        The kinematic model lumps acceleration into the STARTING / STOPPING
+        dwell; the sensor shows that dwell as a linear ramp so the telemetry
+        has a realistic profile.  Positive = up.
+        """
+        v = self.spec.speed_floors_per_sec
+        half = self.spec.accel_decel_delay / 2.0
+        if self.phase == ElevatorPhase.MOVING:
+            frac = 1.0
+        elif self.phase == ElevatorPhase.STARTING and half > _TOL:
+            frac = 1.0 - self.timer / half
+        elif self.phase == ElevatorPhase.STOPPING and half > _TOL:
+            frac = self.timer / half
+        else:
+            frac = 0.0
+        return round(self.direction * v * max(0.0, min(1.0, frac)), 3)
+
+    def weight_load_kg(self) -> float:
+        return round(sum(p.weight_kg or PASSENGER_KG_MEAN for p in self.riders), 1)
+
+    def sensors(self) -> dict:
+        """One sample of every simulated cabin sensor plus derived alerts."""
+        speed = self.current_speed()
+        vmax = self.spec.speed_floors_per_sec or 1.0
+        doors_moving = self.phase in (ElevatorPhase.DOORS_OPENING, ElevatorPhase.DOORS_CLOSING)
+        vib = VIB_IDLE + VIB_PER_SPEED * abs(speed) / vmax + (VIB_DOORS if doors_moving else 0.0)
+        vib = max(0.0, vib + self._vib_rng.gauss(0.0, VIB_NOISE))
+        kg = self.weight_load_kg()
+        rated = self.spec.capacity * RATED_KG_PER_PERSON
+        alerts = []
+        if self.door_obstructed:
+            alerts.append("DOOR_OBSTRUCTED")
+        if kg > rated:
+            alerts.append("OVERLOAD")
+        if vib > VIB_ALERT:
+            alerts.append("HIGH_VIBRATION")
+        return {
+            "current_speed": speed,
+            "position": round(self.position, 3),
+            "weight_load_kg": kg,
+            "rated_load_kg": rated,
+            "vibration_level": round(vib, 3),
+            "door_obstructed": self.door_obstructed,
+            "alerts": alerts,
         }
 
     def view(self) -> dict:
@@ -136,6 +209,7 @@ class Elevator:
             "waiting": [[p.request.src, p.request.target] for p in self.waiting],
             "floors_travelled": round(self.floors_travelled, 1),
             "stops_made": self.stops_made,
+            "sensors": self.sensors(),
         }
 
     # ------------------------------------------------------------ commands
@@ -144,7 +218,15 @@ class Elevator:
         if not (self.min_floor <= r.src <= self.max_floor and self.min_floor <= r.target <= self.max_floor):
             raise ValueError(f"request {r.request_id} outside building floors")
         passenger.elevator_id = self.elevator_id
+        if passenger.weight_kg is None:
+            passenger.weight_kg = passenger_weight(passenger.rid)
         self.waiting.append(passenger)
+
+    def set_door_obstructed(self, obstructed: bool) -> None:
+        """Raise / clear a door-obstruction alarm.  While raised the car keeps
+        (or re-opens) its doors at the current floor and will not depart; a car
+        in motion is unaffected until its next stop."""
+        self.door_obstructed = bool(obstructed)
 
     def step(self, now: float, dt: float, sink: Optional[EventSink] = None) -> None:
         """Advance the car by ``dt`` seconds starting at simulation time ``now``."""
@@ -155,6 +237,9 @@ class Elevator:
             if guard > 64:  # several zero-length transitions at most
                 break
             t_here = now + (dt - remaining)
+            if self.door_obstructed and self._hold_for_obstruction():
+                self.obstructed_time += remaining
+                break
             if self.phase == ElevatorPhase.IDLE:
                 if not self._decide(t_here, sink):
                     break
@@ -169,6 +254,23 @@ class Elevator:
                 self._finish_phase(now + (dt - remaining), sink)
 
     # ------------------------------------------------------------ internals
+    def _hold_for_obstruction(self) -> bool:
+        """Door safety logic.  Returns True when the car must hold this tick."""
+        ph = self.phase
+        if ph == ElevatorPhase.DOORS_CLOSING:
+            # light curtain interrupted: reverse the doors (re-open fully)
+            self.phase, self.timer = ElevatorPhase.DOORS_OPEN, 0.0
+            return True
+        if ph == ElevatorPhase.IDLE:
+            nxt = self.policy.next_stop(self, moving=False)
+            if nxt is not None and abs(nxt[0] - self.position) <= _TOL:
+                return False            # serve passengers at this floor, then hold
+            # parked (or would depart): open the doors and stay out of service
+            self.phase, self.timer = ElevatorPhase.DOORS_OPEN, 0.0
+            return True
+        # keep transferring passengers, then hold with doors open
+        return ph == ElevatorPhase.DOORS_OPEN and self.timer <= _TOL
+
     def _decide(self, t_here: float, sink: Optional[EventSink]) -> bool:
         """IDLE (doors closed, stationary): choose the next action.
         Returns False when there is nothing to do."""

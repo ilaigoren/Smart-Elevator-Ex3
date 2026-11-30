@@ -73,6 +73,8 @@ class Passenger:
     pickup_time: Optional[float] = None
     dropoff_time: Optional[float] = None
     predicted_arrival: Optional[float] = None
+    #: simulated body mass, drawn once per passenger (feeds the cabin load cell)
+    weight_kg: Optional[float] = None
 
     @property
     def rid(self) -> int:
