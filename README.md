@@ -7,10 +7,11 @@
 *Ariel University · Ex3 · Smart Elevator Allocation*
 
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](requirements.txt)
-[![Tests](https://img.shields.io/badge/pytest-138%20passed%20%7C%201%20skipped-2ea44f?logo=pytest&logoColor=white)](docs/testing_strategy.md)
+[![Tests](https://img.shields.io/badge/pytest-251%20passed%20%7C%201%20skipped-2ea44f?logo=pytest&logoColor=white)](docs/testing_strategy.md)
+[![Contract](https://img.shields.io/badge/CONTRACT.md-compliant-2ea44f)](CONTRACT.md)
 [![ESP32](https://img.shields.io/badge/ESP32-Arduino%20C%2B%2B%20%7C%20MicroPython-E7352C?logo=espressif&logoColor=white)](esp32/README.md)
 [![Three.js](https://img.shields.io/badge/Three.js-3D%20visualization-000000?logo=threedotjs&logoColor=white)](src/gui/static/index.html)
-[![Dependencies](https://img.shields.io/badge/core-stdlib%20only-blue)](requirements.txt)
+[![Dependencies](https://img.shields.io/badge/deps-jsonschema-blue)](requirements.txt)
 
 </div>
 
@@ -26,18 +27,62 @@ This repository implements that system end to end:
 - **Algorithm.** A minimum-marginal-cost DD allocator. It replays each car's exact route with and
   without the new call and picks the car where the call adds the least total time.
 - **Baselines.** **SCAN** (nearest car by sweep distance) and **FCFS** (shortest queue, no ride sharing).
-- **Simulation.** A deterministic, time-stepped building simulator with door, transfer and
-  acceleration physics, and a traffic generator with four profiles.
+- **Shared contract.** Generator, algorithm and simulator are three independent programs that talk
+  only through the class contract ([CONTRACT.md](CONTRACT.md)): any team's config, `requests.csv`,
+  allocator or simulator plugs in.
+- **Simulation.** A deterministic building simulator with the contract's exact kinematics
+  (constant acceleration, cruise, symmetric deceleration), door times and seeded per-passenger
+  boarding times, plus a traffic generator with four profiles.
 - **GUI.** A dependency-free web dashboard with a 2D engineering view, live cabin sensors and fault
   injection, plus a **3D Three.js race** of FCFS vs SCAN vs DD.
 - **Hardware.** The same DD core runs on an **ESP32** (MicroPython *and* Arduino C++) over **WiFi or
   BLE**. A PC emulator runs the real firmware for hardware-in-the-loop (HIL) tests.
-- **Verification.** **139 pytest tests: 138 pass, 1 is skipped** (C++ parity is skipped when `g++` is
+- **Verification.** **252 pytest tests: 251 pass, 1 is skipped** (C++ parity is skipped when `g++` is
   not installed).
 
 > **Headline result.** DD gives the lowest average total time on every traffic profile:
-> **−7.7 % to −27.5 % vs SCAN** and **−88 % to −93 % vs FCFS**
-> (20 floors, 4 cars, 12 calls/min, mean of 3 seeds).
+> **−16.6 % to −33.0 % vs SCAN** and **−86 % to −91 % vs FCFS**
+> (floors −2…19, 3 local cars + 1 express car, 12 calls/min, mean of 3 seeds).
+
+---
+
+## 📜 Shared class contract (CONTRACT.md)
+
+The course contract defines every message between the three components. This repository follows it
+strictly; the schema is [docs/elevator-contract.schema.json](docs/elevator-contract.schema.json),
+copied verbatim from [CONTRACT.md](CONTRACT.md) (a test checks they are identical).
+
+```mermaid
+flowchart LR
+    CFG[["SimulationConfig<br/>(any contract JSON)"]]
+    GEN["① Request generator<br/>python -m src.generator.request_generator"]
+    SIM["③ Simulator<br/>python -m src.main"]
+    ALG["② Allocation algorithm<br/>python -m src.algorithm (JSON Lines)"]
+    OUT[("output.csv<br/>ASSIGN · PICKUP · DROPOFF")]
+    CFG --> GEN & SIM & ALG
+    GEN -- "requests.csv<br/>request_id,time_s,src,dst" --> SIM
+    SIM -- "ElevatorState + Request" --> ALG
+    ALG -- "Response {request_id, elevator_id}" --> SIM
+    SIM --> OUT
+```
+
+| Contract item | Where | How it is enforced |
+|---|---|---|
+| `SimulationConfig` schema (draft 2020-12, `additionalProperties: false` everywhere) | [src/core/contract.py](src/core/contract.py), [src/core/config.py](src/core/config.py) | `jsonschema` on load; every message (`Request`, `Response`, `ElevatorState`, CSV rows) validated too |
+| `Floors` as `{"min","max"}` **or** `list[int]`, negative basements, express cars | `FloorSet` in [config.py](src/core/config.py) | both forms round-trip unchanged |
+| Section 13 rules 1–5, 7 (ids, subsets, `initial_floor`, `max ≥ min`, `min ≤ mean`, lobby) | `SimulationConfig.from_dict` | raise `ContractError` naming the field |
+| Rule 6 (`src ≠ dst`, some car stops at both) | `SimulationConfig.check_request` | generator only emits valid pairs; simulator and algorithm reject invalid ones |
+| Rule 8 (`Response.elevator_id` stops at `src` and `dst`) | `SimulationConfig.check_response` | every allocator filters candidates; the simulator re-checks every `Response`, even from external programs |
+| Section 7 kinematics + door times | [src/core/elevator.py](src/core/elevator.py), [src/core/dd_core.py](src/core/dd_core.py) | analytic trapezoid/triangle profile, exact at any time step |
+| Seeded `boarding_time_s` (normal, clamped at `min`) | `Simulator._dispatch` | one standard-normal draw per request from `Random(seed)`, in request order, so it is the same for every algorithm |
+| `requests.csv` (Section 11) | [src/core/contract.py](src/core/contract.py) | exact header, UTF-8, sorted by `time_s` (unique times, ids `R1…`) |
+| `output.csv` (Section 12) | [src/core/metrics.py](src/core/metrics.py) | exact 7-column header, 3 rows per request, consistency checker in tests |
+
+**Three independent modules.** The algorithm package [src/algorithm/](src/algorithm/) imports nothing
+from the simulator or generator (a test enforces this). It keeps its own model of each car, corrected
+by `ElevatorState` reports. The simulator reaches it only through contract messages, in-process
+(`--algorithm dd|scan|fcfs`) or as any external JSON Lines program (`--algorithm external`). Both paths
+produce byte-identical `output.csv` files.
 
 ---
 
@@ -75,8 +120,8 @@ The GUI has two views. Toggle between them with the **3D race view / Engineering
   SCAN and DD and shows per-KPI bar charts and DD's relative change.
 
   ![In-dashboard algorithm comparison on 380 up-peak calls](docs/results/dashboard_compare.png)
-- **Unified CSV export.** **Download output CSV** returns `unified_simulation_output.csv`
-  (requirement #10, see [below](#-unified-output-format-requirement-10)).
+- **Contract CSV export.** **Download output CSV** returns the contract `output.csv`
+  (requirement #10, see [below](#-output-format-contract-section-12--requirement-10)).
 
 ### 2. 3D Elevator Race View (Three.js)
 
@@ -107,61 +152,52 @@ Three glass towers stand side by side and replay the **same calls on the same cl
 ```mermaid
 flowchart LR
     subgraph Inputs
-        CFG["sim_config.json<br/>(SimConfig, validated)"]
+        CFG["SimulationConfig JSON<br/>(contract, schema-validated)"]
         GEN["Request Generator<br/>uniform · up_peak · down_peak · lunch"]
-        CSVIN["requests.csv<br/>time,src,target"]
+        CSVIN["requests.csv<br/>request_id,time_s,src,dst"]
         MAN["Manual call<br/>(GUI / POST /api/call)"]
     end
 
-    subgraph Simulation["Discrete-event / time-stepped Simulator"]
+    subgraph Simulation["Simulator (exact-time dispatch, analytic kinematics)"]
         SIM["Simulator<br/>src/simulator/engine.py"]
         BLD["Building + Elevators<br/>state machine, physics, sensors"]
         RACE["Race runner<br/>FCFS ‖ SCAN ‖ DD lock-step"]
     end
 
-    subgraph Allocation["Allocation engines (Strategy)"]
-        DD["DD: min marginal cost<br/>dd_core.py"]
-        SCAN["SCAN: sweep distance"]
-        FCFS["FCFS: shortest queue"]
+    subgraph Allocation["Allocation (contract messages)"]
+        SVC["AllocatorService<br/>src/algorithm (in-process)"]
+        EXT["Any JSON Lines allocator<br/>(subprocess)"]
+        STR["Strategies: DD · SCAN · FCFS<br/>dd_core.py"]
     end
 
-    subgraph Bridge["HardwareBridge"]
-        LOC["LocalBridge"]
-        HTTP["Esp32HttpBridge<br/>WiFi · POST /allocate"]
-        BLE["Esp32BleBridge<br/>Nordic UART"]
-    end
-
-    subgraph HW["ESP32 or PC emulator"]
+    subgraph HW["ESP32 or PC emulator (HIL)"]
         FW["Firmware: same DD core<br/>MicroPython / Arduino C++"]
     end
 
     subgraph Outputs
         MET["MetricsLogger"]
-        UNI["unified_simulation_output.csv"]
-        LOGS["output_log.csv · output_requests.csv<br/>output_summary.json"]
+        OUT["output.csv<br/>ASSIGN · PICKUP · DROPOFF"]
+        SUM["output_summary.json"]
         GUI["Web Dashboard<br/>2D telemetry + 3D race"]
     end
 
     CFG --> GEN --> CSVIN --> SIM
-    CFG --> SIM
+    CFG --> SIM & SVC
     MAN --> SIM
     SIM <--> BLD
-    SIM -- "call + car snapshots" --> LOC & HTTP & BLE
-    LOC --> DD & SCAN & FCFS
-    HTTP <-->|"JSON over WiFi"| FW
-    BLE <-->|"newline-framed JSON"| FW
-    HTTP -. "timeout → FALLBACK" .-> LOC
-    BLE -. "timeout → FALLBACK" .-> LOC
-    SIM --> MET --> UNI & LOGS
+    SIM -- "ElevatorState + Request → Response" --> SVC & EXT
+    SVC --> STR
+    SIM -- "exact snapshots (HTTP / BLE)" --> FW
+    SIM --> MET --> OUT & SUM
     SIM --> RACE
     SIM -- "/api/state" --> GUI
     RACE -- "/api/race" --> GUI
-    MET -- "/api/export/unified.csv" --> GUI
+    MET -- "/api/export/output.csv" --> GUI
 ```
 
-Every allocator and the firmware receive the **same wire-format snapshot** of every car, so a strategy
-runs locally or on the board with no change to the simulator. The board is stateless: each request
-carries the full state. Full diagrams are in [docs/HLD.md](docs/HLD.md) (components, runtime sequence,
+In `LOCAL` and `EXTERNAL` mode the algorithm only ever sees contract messages. In `ESP32` mode the
+simulator sends the firmware exact car snapshots (with each car's own physics) of the cars that serve
+both floors; the board is stateless, so each request carries the full state. Full diagrams are in [docs/HLD.md](docs/HLD.md) (components, runtime sequence,
 PC ↔ ESP32 data flow) and [docs/LLD.md](docs/LLD.md) (class diagram, elevator state machine).
 
 ---
@@ -175,11 +211,11 @@ PC ↔ ESP32 data flow) and [docs/LLD.md](docs/LLD.md) (class diagram, elevator 
 | 3 | High-Level Design (HLD) | [docs/HLD.md](docs/HLD.md) | ✅ |
 | 4 | Low-Level Design (LLD) | [docs/LLD.md](docs/LLD.md) | ✅ |
 | 5 | DD allocation algorithm | [src/core/dd_core.py](src/core/dd_core.py), [src/core/allocator.py](src/core/allocator.py), [docs/algorithm.md](docs/algorithm.md) | ✅ |
-| 6 | JSON simulation config | [data/sim_config.json](data/sim_config.json), [src/core/config.py](src/core/config.py) | ✅ |
-| 7 | Time-based request generator & traffic profiles | [src/generator/request_generator.py](src/generator/request_generator.py), `data/requests_*.csv` | ✅ |
+| 6 | JSON simulation config (contract `SimulationConfig`) | [data/sim_config.json](data/sim_config.json), [data/example.config.json](data/example.config.json), [src/core/config.py](src/core/config.py) | ✅ |
+| 7 | Time-based request generator & traffic profiles | [src/generator/request_generator.py](src/generator/request_generator.py), [data/requests.csv](data/requests.csv) | ✅ |
 | 8 | Full simulation & 2D/3D GUI | [src/simulator/engine.py](src/simulator/engine.py), [src/simulator/race.py](src/simulator/race.py), [src/gui/dashboard.py](src/gui/dashboard.py), [src/gui/static/index.html](src/gui/static/index.html) | ✅ |
 | 9 | Testing strategy & pytest suite | [docs/testing_strategy.md](docs/testing_strategy.md), [tests/](tests/) | ✅ |
-| 10 | Unified time-based + stop-log CSV output | [src/core/metrics.py](src/core/metrics.py), [data/unified_simulation_output.csv](data/unified_simulation_output.csv) | ✅ |
+| 10 | Time-based output CSV (contract `output.csv`) | [src/core/metrics.py](src/core/metrics.py), [data/output.csv](data/output.csv) | ✅ |
 | 11 | ESP32 WiFi/BLE in C++ & MicroPython + HIL emulator | [esp32/](esp32/), [src/core/esp32_bridge.py](src/core/esp32_bridge.py), [tools/esp32_emulator.py](tools/esp32_emulator.py) | ✅ |
 | 12 | Results & conclusion | [docs/results_and_conclusion.md](docs/results_and_conclusion.md), [docs/results/](docs/results/), [src/benchmark.py](src/benchmark.py) | ✅ |
 
@@ -187,9 +223,9 @@ PC ↔ ESP32 data flow) and [docs/LLD.md](docs/LLD.md) (class diagram, elevator 
 <summary><b>Step-by-step details for each requirement</b></summary>
 
 #### 1 · Repository structure
-The code is split into packages by concern: `src/core` (domain), `src/simulator`, `src/generator`,
-`src/gui`, `esp32/` firmware, `tools/` emulator, `tests/`, `docs/` and `data/` (config, sample traffic and
-sample outputs). See the [annotated tree](#-repository-structure).
+The code is split into packages by concern: `src/core` (domain + contract), `src/algorithm`
+(standalone allocator), `src/simulator`, `src/generator`, `src/gui`, `esp32/` firmware, `tools/`
+emulator, `tests/`, `docs/` and `data/` (contract configs, sample traffic and sample output). See the [annotated tree](#-repository-structure).
 
 #### 2 · Optimisation problem formulation
 [docs/optimization_problem.md](docs/optimization_problem.md) defines the setting, the physical
@@ -218,74 +254,83 @@ the output schemas.
   - It is MicroPython-safe: no `typing`, `dataclasses` or `enum`, only plain `dict`/`list`. An AST
     test enforces this.
 - [src/core/allocator.py](src/core/allocator.py) defines `Allocator` (ABC) and three strategies:
-  `DestinationDispatchAllocator`, `ScanAllocator` and `FCFSAllocator`. It also applies the
-  door-fault penalty.
+  `DestinationDispatchAllocator`, `ScanAllocator` and `FCFSAllocator`. Each one considers only cars
+  whose `floors` contain both `src` and `dst`, and applies the door-fault penalty.
+- [src/algorithm/service.py](src/algorithm/service.py) wraps them as the standalone contract
+  algorithm (`AllocatorService`), with its own per-car model corrected by `ElevatorState` reports.
 - [src/core/routing.py](src/core/routing.py) defines `CollectivePolicy` (DD, SCAN) and
-  `SequentialPolicy` (FCFS, no ride sharing).
+  `SequentialPolicy` (FCFS, no ride sharing); routing is a property of the simulated car.
 - Complexity and the reasoning behind the design are in [docs/algorithm.md](docs/algorithm.md).
 
 #### 6 · JSON simulation config
-[data/sim_config.json](data/sim_config.json) is loaded into a typed, validated `SimConfig`
-([src/core/config.py](src/core/config.py)). Unknown keys or invalid values raise `ConfigError` naming the
-offending key, and CLI overrides are re-validated.
+Any contract `SimulationConfig` file works, e.g. [data/sim_config.json](data/sim_config.json) (this
+project's tower: floors −2…19, three local cars and an express car `E4` serving 0 and 10–19) or the
+contract's own [data/example.config.json](data/example.config.json). Loading runs the JSON schema and
+the Section 13 rules ([src/core/config.py](src/core/config.py)).
 
-| Section | Keys |
+| Key | Meaning |
 |---|---|
-| `building` | `min_floor`, `max_floor`, `num_elevators`, `lobby_floor` |
-| `elevator` | `capacity`, `speed_floors_per_sec`, `door_open_time`, `door_close_time`, `passenger_transfer_time`, `accel_decel_delay` |
-| `simulation` | `duration_sec`, `time_step_sec`, `drain`, `max_drain_sec`, `allocation_mode` (`LOCAL` \| `ESP32`), `algorithm` (`DD` \| `SCAN` \| `FCFS`), `random_seed` |
-| `traffic` | `profile` (`uniform` \| `up_peak` \| `down_peak` \| `lunch`), `arrival_rate_per_min`, `lunch_lobby_share` |
-| `esp32` | `transport` (`HTTP` \| `BLE`), `host`, `port`, `timeout_sec`, `fallback_to_local`, `ble_device_name` |
-| `output` | `requests_csv`, `stop_log_csv`, `assignments_csv`, `summary_json`, `unified_csv` |
+| `seed` | Seeds every random value of a run (traffic and boarding times) |
+| `building.floors` | `{"min": -2, "max": 19}` or an explicit list |
+| `building.metadata` | `building_type` (picks the default traffic profile), `lobby_floor`, `occupants` (default arrival rate = 1 %/min), `timezone`, `notes` |
+| `building.elevators[]` | `id`, `floors` (subset, may skip floors), `initial_floor`, `max_weight_kg`, `max_persons`, `door_open_s`, `door_close_s`, `max_speed_floors_per_s`, `acceleration_floors_per_s2`, `boarding_time_s {mean, std, min}` |
+
+Settings that are not part of the contract (time step, algorithm, traffic profile overrides, ESP32
+link, output paths) are command-line flags with defaults in `SimConfig`; they never go in the JSON.
 
 #### 7 · Time-based request generator & traffic profiles
-[src/generator/request_generator.py](src/generator/request_generator.py) (`RequestGenerator`) produces
-Poisson arrivals as time-sorted `time,src,target` lists in CSV or JSON:
+[src/generator/request_generator.py](src/generator/request_generator.py) is a standalone CLI that
+turns a config into a contract `requests.csv` (Poisson arrivals, ids `R1…`, unique ascending
+`time_s`). It only emits requests that some car can serve (rule 6), so an express car never gets a
+trip to a floor it skips.
 
 | Profile | Mix |
 |---|---|
 | `uniform` | Random origin and destination |
-| `up_peak` | 85 % lobby → upper floors, 10 % inter-floor, 5 % upper → lobby |
+| `up_peak` | 85 % lobby → other floors, 10 % inter-floor, 5 % back to the lobby |
 | `down_peak` | Mirror image of up-peak |
-| `lunch` | `lunch_lobby_share` (0.5) of trips touch the lobby, half down and half up. The rest are inter-floor |
-
-Sample files: `data/requests_{uniform,up_peak,down_peak,lunch}.csv`.
+| `lunch` | Half of the trips touch the lobby (half each way), the rest are inter-floor |
 
 #### 8 · Full simulation & 2D/3D GUI
-- [src/simulator/engine.py](src/simulator/engine.py) runs `Simulator` with a 50 ms step. Calls are
-  dispatched online, never before their time `t`, and the run drains until every passenger is
-  delivered. `compare_algorithms()` replays one call list through all three algorithms.
-- [src/core/elevator.py](src/core/elevator.py) is the per-car state machine with door, transfer and
-  acceleration physics, the sensors and the obstruction hold.
+- [src/simulator/engine.py](src/simulator/engine.py) runs `Simulator` in 50 ms ticks for the GUI, but
+  dispatches each call at its exact `time_s` and integrates the kinematics analytically, so results
+  do not depend on the tick. The run drains until every passenger is delivered.
+  `compare_algorithms()` replays one call list through all three algorithms.
+- [src/core/elevator.py](src/core/elevator.py) is the per-car state machine: Section 7 motion
+  (accelerate, cruise, decelerate), door times, per-passenger boarding, skipped floors, the sensors
+  and the obstruction hold.
 - [src/simulator/race.py](src/simulator/race.py) runs three simulators in lock-step and records compact
   frames for the 3D replay.
 - [src/gui/dashboard.py](src/gui/dashboard.py) is a stdlib HTTP server with the REST API
   `GET /api/state`, `GET /api/race`, `GET|POST /api/compare`, `POST /api/control`, `POST /api/call` and
-  `GET /api/export/unified.csv`.
+  `GET /api/export/output.csv`.
 - [src/gui/static/index.html](src/gui/static/index.html) is the single-page UI: the 2D engineering
-  view and the Three.js 3D race.
+  view and the Three.js 3D race. Floors are labelled with their contract numbers (basements are
+  negative), cars with their contract ids, and floors a car skips are hatched in its shaft.
 
 #### 9 · Testing strategy & pytest suite
 [docs/testing_strategy.md](docs/testing_strategy.md) describes the test pyramid, the edge-case matrix,
-the HIL procedure and the quality gates. Current suite: **139 tests, 138 passed, 1 skipped**.
+the HIL procedure and the quality gates. Current suite: **252 tests, 251 passed, 1 skipped**.
 
 | File | Tests | Focus |
 |---|--:|---|
-| `test_dd_core.py` | 23 | Routing rule, exact route timing, marginal cost, tie-break, wire protocol |
-| `test_config.py` | 16 | Validation, unknown keys, overrides, JSON round-trip |
-| `test_simulator.py` | 16 | Exactly-once pickup/drop-off, capacity, causality, determinism, **DD < SCAN < FCFS** guard |
-| `test_allocators.py` | 13 | Factory, FCFS queueing, SCAN sweep distance, DD argmin |
-| `test_dashboard.py` | 13 | Page, `/api/state` schema, controls, manual calls, invalid input → 400 |
-| `test_generator.py` | 13 | Profiles, Poisson rate, lobby shares, seeds, CSV/JSON round-trip |
-| `test_sensors.py` | 12 | Speed ramp, weight, vibration, alerts, obstruction hold and penalty |
-| `test_bridge_hil.py` | 11 | Emulator HIL, remote == local, fallback, circuit breaker, HTTP routes, BLE framing |
-| `test_elevator.py` | 10 | Analytic trip timing, capacity, boundary floors, no wrong-way boarding |
-| `test_unified_output.py` | 6 | Unified CSV schema, ordering, input reproduction |
-| `test_race.py` | 3 | Lock-step race frames |
+| `test_contract_schema.py` | 58 | Schema = CONTRACT.md, extra keys and bad types rejected at every level, both `Floors` forms, **all 8 Section 13 rules** |
+| `test_dd_core.py` | 31 | Routing rule, Section 7 travel times, braking distance, marginal cost, wire protocol |
+| `test_generator.py` | 23 | Profiles, metadata hints, rule 6, exact `requests.csv` format, malformed files, CLI |
+| `test_allocators.py` | 21 | Candidate filtering by elevator floors, SCAN per-car range, DD per-car physics |
+| `test_elevator.py` | 21 | Analytic trip timing, **time-step independence**, speed profile, boarding times, express skips |
+| `test_simulator.py` | 19 | Exactly-once 3 rows per request, Section 12 timing, seeded boarding, rule 6, **DD < SCAN < FCFS** |
+| `test_dashboard.py` | 14 | API, controls, `output.csv` export, example config with basement + express car |
+| `test_bridge_hil.py` | 13 | Emulator HIL, firmware == local (byte-identical `output.csv`), fallback, circuit breaker |
+| `test_sensors.py` | 13 | Speed ramp, weight, vibration, alerts, obstruction hold, stall detection |
+| `test_config.py` | 12 | Runtime settings, metadata-derived defaults |
+| `test_algorithm_service.py` | 11 | **No simulator/generator imports**, model updates from `ElevatorState`, JSONL runner |
+| `test_contract_pipeline.py` | 9 | **Generator → simulator ↔ algorithm as separate processes** on `example.config.json`, rogue allocator caught |
+| `test_race.py` | 4 | Lock-step race frames |
 | `test_firmware_parity.py` | 3 | Byte-identical MicroPython copy, portability AST check, **C++ vs Python on 300+ scenarios** (needs `g++`) |
 
-#### 10 · Unified time-based + stop-log CSV output
-See [Unified output format](#-unified-output-format-requirement-10).
+#### 10 · Time-based output CSV
+See [Output format](#-output-format-contract-section-12--requirement-10).
 
 #### 11 · ESP32 WiFi/BLE in C++ & MicroPython + HIL emulator
 | Component | File(s) |
@@ -299,7 +344,9 @@ See [Unified output format](#-unified-output-format-requirement-10).
 
 Protocol: HTTP `POST /allocate` and `GET /health`; BLE Nordic UART Service (RX `6E400002-…`, TX
 `6E400003-…`) with newline-framed JSON. If the board cannot join WiFi it starts its own access point
-`ESP32-DD-Allocator`. A blocked (faulted) car is withheld from the board, so the wire format is unchanged.
+`ESP32-DD-Allocator`. Each car snapshot carries its own physics (`phys`), and the bridge sends only cars
+that stop at both floors, so the board's answer always satisfies rule 8. A blocked (faulted) car is
+withheld from the board.
 
 #### 12 · Results & conclusion
 [src/benchmark.py](src/benchmark.py) regenerates every number and chart in [docs/results/](docs/results/).
@@ -312,26 +359,28 @@ HIL latency, a template for the physical-board run, and the engineering trade-of
 
 ## 📊 Benchmark results & key findings
 
-**Setup:** floors 0–19, 4 cars, capacity 12, 1 floor/s, 12 calls/min Poisson for 30 min (drained to
-completion), mean of 3 seeds. Source: [docs/results/benchmark_mean.csv](docs/results/benchmark_mean.csv).
+**Setup:** [data/sim_config.json](data/sim_config.json) (floors −2…19, cars E1–E3 serve every floor
+at 1 floor/s and 0.5 floors/s², express car E4 serves 0 and 10–19 at 1.6 floors/s), 12 calls/min
+Poisson for 30 min, drained to completion, mean of 3 seeds. Every algorithm runs through the contract
+interface. Source: [docs/results/benchmark_mean.csv](docs/results/benchmark_mean.csv).
 
-### Average total time (call → arrival, the optimisation objective)
+### Average total time (`DROPOFF − ASSIGN`, the optimisation objective)
 
 | Profile | **DD** | SCAN | FCFS | DD vs SCAN | DD vs FCFS |
 |---|--:|--:|--:|--:|--:|
-| Up-peak | **40.99 s** | 56.53 s | 591.94 s | **−27.5 %** | −93.1 % |
-| Down-peak | **43.37 s** | 53.03 s | 603.15 s | **−18.2 %** | −92.8 % |
-| Lunch | **42.74 s** | 46.30 s | 449.36 s | **−7.7 %** | −90.5 % |
-| Uniform | **43.03 s** | 48.19 s | 358.00 s | **−10.7 %** | −88.0 % |
+| Up-peak | **37.23 s** | 55.57 s | 431.54 s | **−33.0 %** | −91.4 % |
+| Down-peak | **41.15 s** | 49.32 s | 433.16 s | **−16.6 %** | −90.5 % |
+| Lunch | **45.04 s** | 55.46 s | 369.14 s | **−18.8 %** | −87.8 % |
+| Uniform | **54.84 s** | 67.51 s | 392.69 s | **−18.8 %** | −86.0 % |
 
 ### Waiting time and stops
 
 | Profile | Avg wait DD / SCAN / FCFS (s) | P95 wait DD / SCAN (s) | Max wait DD / SCAN (s) | Stops DD / SCAN / FCFS |
 |---|---|---|---|---|
-| Up-peak | 18.02 / **15.83** / 575.65 | **37.50** / 48.62 (−22.9 %) | **61.94** / 131.23 (−52.8 %) | **494** / 504 / 718 |
-| Down-peak | 21.28 / **20.66** / 586.86 | **46.06** / 55.01 (−16.3 %) | **74.91** / 149.51 (−49.9 %) | 499 / **496** / 718 |
-| Lunch | 23.24 / **20.28** / 434.41 | **54.31** / 59.57 (−8.8 %) | **108.32** / 153.28 (−29.3 %) | **584** / 596 / 711 |
-| Uniform | 25.02 / **23.29** / 344.22 | **58.47** / 63.28 (−7.6 %) | **92.67** / 139.68 (−33.7 %) | **611** / 632 / 710 |
+| Up-peak | **16.69** / 19.82 / 416.79 | **41.62** / 71.99 (−42.2 %) | **71.05** / 162.21 (−56.2 %) | 522 / **489** / 707 |
+| Down-peak | **22.49** / 23.78 / 418.41 | **52.90** / 73.49 (−28.0 %) | **86.99** / 159.74 (−45.5 %) | 517 / **484** / 705 |
+| Lunch | **26.17** / 28.15 / 354.68 | **66.63** / 95.52 (−30.2 %) | **106.98** / 194.04 (−44.9 %) | 565 / **560** / 680 |
+| Uniform | **33.92** / 36.03 / 378.41 | **85.71** / 122.45 (−30.0 %) | **124.18** / 258.30 (−51.9 %) | 610 / **587** / 715 |
 
 Stop counts are means over 3 seeds, rounded.
 
@@ -346,64 +395,64 @@ Stop counts are means over 3 seeds, rounded.
   <img src="docs/results/load_sweep_up_peak.png" alt="Load sweep on up-peak traffic" width="70%">
 </p>
 
-DD has the lowest average total time at every load level. Its lead over SCAN grows as cars get busier.
-FCFS saturates between 6 and 8 calls/min. Raw data: [docs/results/load_sweep.csv](docs/results/load_sweep.csv).
+DD has the lowest average total time at every load level (27.2 s at 4 calls/min, 59.4 s at 20), and
+its lead over SCAN grows with load (−18 % → −55 %). FCFS saturates between 8 and 10 calls/min. Raw
+data: [docs/results/load_sweep.csv](docs/results/load_sweep.csv).
 
 ### Hardware-in-the-loop latency (emulated board)
 
-Source: [docs/results/hil_latency.json](docs/results/hil_latency.json). Lunch profile, 131 calls, local
+Source: [docs/results/hil_latency.json](docs/results/hil_latency.json). Lunch profile, 126 calls, local
 fallback disabled.
 
 | Allocation path | Avg | P50 | P95 | Max | Avg total time | Fallbacks |
 |---|--:|--:|--:|--:|--:|--:|
-| Local, in-process | 0.150 ms | 0.128 ms | 0.280 ms | 0.456 ms | 41.799 s | 0 |
-| HTTP → firmware emulator (localhost) | 3.437 ms | 1.739 ms | 14.987 ms | 23.110 ms | 41.799 s | 0 |
-| HTTP → firmware emulator + 15 ms link | 21.616 ms | 18.060 ms | 32.464 ms | 40.539 ms | 41.799 s | 0 |
+| Local, in-process (same exact snapshots) | 0.127 ms | 0.115 ms | 0.215 ms | 0.431 ms | 41.254 s | 0 |
+| HTTP → firmware emulator (localhost) | 4.578 ms | 1.824 ms | 22.723 ms | 26.177 ms | 41.254 s | 0 |
+| HTTP → firmware emulator + 15 ms link | 20.987 ms | 18.242 ms | 36.150 ms | 42.744 ms | 41.254 s | 0 |
 
 The avg total time is **identical** on all three paths, so the firmware made the same decision as the
-PC for every call. These figures measure protocol overhead on a PC, not on a physical ESP32. The
-physical-board table is a template in
+PC for every call (the HIL tests check the whole `output.csv` is byte-identical). These figures
+measure protocol overhead on a PC, not on a physical ESP32. The physical-board table is a template in
 [results_and_conclusion.md §4.2](docs/results_and_conclusion.md).
 
 ### Key findings
 
 1. **DD minimises the objective.** It gives the lowest average total time on all four profiles
-   (−7.7 % to −27.5 % vs SCAN, about −90 % vs FCFS). The largest gain is up-peak, where grouping
-   lobby passengers by destination cuts average ride time by 43.6 %.
-2. **DD tames the tail.** Its P95 wait is 7.6–22.9 % lower and its max wait 29–53 % lower than SCAN's,
-   so far fewer passengers are left waiting a long time.
-3. **DD's average wait is slightly higher than SCAN's**, by 0.6–3.0 s. DD sometimes sends a farther car
-   that already stops at the passenger's floors instead of the nearest one. This trade buys a much
-   shorter ride.
-4. **Stops.** DD makes 2–3 % fewer stops than SCAN on up-peak, lunch and uniform traffic, and 0.7 % more
-   on down-peak. It makes **14–31 % fewer stops than FCFS** on every profile.
-5. **Energy cost.** DD travels 27–73 % more floors than SCAN because more cars share the work. An
-   energy term (λ·Δfloors) in the cost would be the next tuning step.
-6. **Predictable ETAs.** The estimator replays the executed routing rule, so DD's arrival predictions
-   are off by 4.5–5.9 s on average (`eta_mae`). The same estimator applied to SCAN's assignments is off
-   by 10.2–16.0 s.
+   (−16.6 % to −33.0 % vs SCAN, −86 % to −91 % vs FCFS). The largest gain is up-peak, where grouping
+   lobby passengers by destination cuts the average ride by 42.5 %.
+2. **DD also waits less and tames the tail.** Its average wait is lower than SCAN's on every profile,
+   its P95 wait is 28–42 % lower and its max wait 45–56 % lower.
+3. **Stops.** DD makes 1–7 % more stops than SCAN, because it spreads calls over more cars, and
+   15–27 % fewer than FCFS.
+4. **Energy cost.** DD travels 34–66 % more floors than SCAN for the same reason. An energy term
+   (λ·Δfloors) in the cost would be the next tuning step.
+5. **Predictable ETAs.** The estimator replays the executed routing rule with the contract
+   kinematics, so DD's predictions are off by 4.5–8.2 s on average (`eta_mae`, mostly from the random
+   boarding times). The same estimator applied to SCAN's assignments is off by 12.2–17.2 s.
 
 ---
 
-## 🧾 Unified output format (Requirement #10)
+## 🧾 Output format (contract Section 12 · Requirement #10)
 
-`python -m src.main run` and the dashboard's **Download output CSV** both write
-[data/unified_simulation_output.csv](data/unified_simulation_output.csv). It holds the input requests
-and every stop event in one file, ordered by `timestamp`:
+The simulator and the dashboard's **Download output CSV** button write the contract `output.csv`:
+the request columns plus `elevator_id`, `event` and `floor`, **three rows per request**.
 
 ```csv
-event_type,time,src,target,elevator_id,timestamp,floor,action,request_id,wait_time,total_time
-REQUEST,5.100,0,9,0,5.100,,,0,,
-REQUEST,6.500,0,4,1,6.500,,,1,,
-STOP,,,,0,8.100,0,PICKUP,0,3.000,
+request_id,time_s,src,dst,elevator_id,event,floor
+R1,5.10,0,7,E1,ASSIGN,0
+R2,6.50,0,2,E2,ASSIGN,0
+R1,7.10,0,7,E1,PICKUP,0
 ```
 
-- `REQUEST` rows contain the input `time,src,target` plus the allocated `elevator_id`. Filtering on
-  `event_type == REQUEST` reproduces the input file exactly.
-- `STOP` rows (`PICKUP` / `DROPOFF`) are interleaved by time. When timestamps are equal, a REQUEST comes
-  before STOPs.
-- Each run also writes `output_log.csv` (stop log), `output_requests.csv` (allocation, predicted ETA,
-  `LOCAL`/`ESP32`/`FALLBACK` source, latency) and `output_summary.json` (KPIs).
+| `event` | `time_s` | `floor` |
+|---|---|---|
+| `ASSIGN` | request time | `src` |
+| `PICKUP` | doors finished opening at `src` | `src` |
+| `DROPOFF` | doors finished opening at `dst` | `dst` |
+
+Rows are chronological (`ASSIGN` < `PICKUP` < `DROPOFF` at equal times). Waiting time =
+`PICKUP − ASSIGN`, ride time = `DROPOFF − PICKUP`, and the objective, total time = `DROPOFF − ASSIGN`.
+Each run also writes `output_summary.json` with the KPIs.
 
 ---
 
@@ -415,17 +464,17 @@ STOP,,,,0,8.100,0,PICKUP,0,3.000,
 ```text
 smart-elevator/
 ├── README.md
-├── requirements.txt               pytest, matplotlib (optional), bleak (optional, BLE)
+├── CONTRACT.md                    ★ the shared class contract (course-wide)
+├── requirements.txt               jsonschema, pytest, matplotlib (optional), bleak (optional, BLE)
 ├── pytest.ini
 ├── data/
-│   ├── sim_config.json            simulation parameters (building, physics, mode, algorithm, traffic, ESP32, outputs)
-│   ├── requests.csv               request list used by the last run (time,src,target)
-│   ├── requests_<profile>.csv     sample traffic: uniform, up_peak, down_peak, lunch
-│   ├── output_log.csv             stop-by-stop log
-│   ├── output_requests.csv        requests + elevator_id, pickup/dropoff, predicted ETA, source, latency
-│   ├── output_summary.json        KPIs of the last run
-│   └── unified_simulation_output.csv   ★ Req. #10: REQUEST rows + interleaved STOP events
+│   ├── sim_config.json            contract SimulationConfig: floors −2…19, E1–E3 local, E4 express
+│   ├── example.config.json        the contract's example config (verbatim)
+│   ├── requests.csv               sample contract requests.csv (request_id,time_s,src,dst)
+│   ├── output.csv                 ★ Req. #10: sample contract output.csv (ASSIGN/PICKUP/DROPOFF)
+│   └── output_summary.json        KPIs of that run
 ├── docs/
+│   ├── elevator-contract.schema.json   JSON Schema (draft 2020-12) extracted from CONTRACT.md
 │   ├── optimization_problem.md    Req. #2: formal model
 │   ├── HLD.md                     Req. #3: architecture, PC ↔ ESP32 data flow (Mermaid)
 │   ├── LLD.md                     Req. #4: classes, state machine, interfaces, patterns
@@ -439,23 +488,28 @@ smart-elevator/
 │       ├── avg_total_by_profile.png, avg_wait_by_profile.png, load_sweep_up_peak.png
 │       └── dashboard.png, dashboard_compare.png, dashboard_esp32_fault.png
 ├── src/
-│   ├── main.py                    CLI: run / compare
+│   ├── main.py                    ③ simulator CLI: --config --requests --algorithm --output
 │   ├── benchmark.py               multi-profile benchmark, load sweep, HIL latency, charts
+│   ├── algorithm/                 ② standalone allocator (no simulator/generator imports)
+│   │   ├── service.py             AllocatorService: internal car model, Request → Response
+│   │   └── __main__.py            JSON Lines runner: python -m src.algorithm
 │   ├── core/
-│   │   ├── config.py              typed and validated SimConfig
+│   │   ├── contract.py            schema validation, requests.csv / output.csv I/O
+│   │   ├── config.py              contract SimulationConfig (+ rules 1–8) and runtime SimConfig
 │   │   ├── models.py              CallRequest, Passenger, StopEvent, AllocationResult, enums
 │   │   ├── dd_core.py             ★ portable DD core (routing rule + cost model), MicroPython-safe
 │   │   ├── routing.py             RoutingPolicy: CollectivePolicy / SequentialPolicy
-│   │   ├── elevator.py            Elevator state machine, physics, cabin sensors, fault hold
+│   │   ├── elevator.py            Elevator state machine, Section 7 kinematics, sensors, fault hold
 │   │   ├── building.py            Building aggregate
-│   │   ├── allocator.py           Allocator strategies: DD, SCAN, FCFS + fault penalty
+│   │   ├── allocator.py           Allocator strategies: DD, SCAN, FCFS (floor filtering, fault penalty)
 │   │   ├── esp32_bridge.py        HardwareBridge: Local / ESP32 HTTP / ESP32 BLE + fallback
-│   │   └── metrics.py             MetricsLogger, CSV/JSON export, unified output
+│   │   └── metrics.py             MetricsLogger, KPIs, output.csv
 │   ├── simulator/
-│   │   ├── engine.py              time-stepped Simulator, compare_algorithms()
+│   │   ├── engine.py              Simulator, compare_algorithms()
+│   │   ├── allocation.py          contract clients: in-process and JSON Lines subprocess
 │   │   └── race.py                lock-step FCFS ‖ SCAN ‖ DD race for the 3D view
 │   ├── generator/
-│   │   └── request_generator.py   traffic profiles + request file I/O (CLI)
+│   │   └── request_generator.py   ① standalone generator CLI → requests.csv
 │   └── gui/
 │       ├── dashboard.py           stdlib HTTP server + REST API
 │       └── static/index.html      2D engineering view + Three.js 3D race
@@ -467,7 +521,7 @@ smart-elevator/
 │   └── esp32_emulator.py          runs the real MicroPython firmware on the PC for HIL
 └── tests/
     ├── conftest.py
-    ├── test_*.py                  12 test modules, 139 tests
+    ├── test_*.py                  14 test modules, 252 tests
     └── cpp/dd_core_harness.cpp    C++ parity harness
 ```
 
@@ -477,14 +531,14 @@ smart-elevator/
 
 ## 🚀 Quick start & usage guide
 
-Python **3.10+** is required. The core, simulator, generator and GUI use only the standard library.
+Python **3.10+** is required. The only runtime dependency is `jsonschema` (contract validation).
 
 ### 1. Install
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
-pip install -r requirements.txt    # pytest + matplotlib
+pip install -r requirements.txt    # jsonschema + pytest + matplotlib
 ```
 
 ### 2. Launch the web dashboard and 3D race
@@ -496,21 +550,36 @@ python -m src.gui.dashboard --open          # http://127.0.0.1:8765
 The page opens in the **3D race view**. Use the header button to switch to the **engineering view**
 (2D shafts, sensors, fault injection, CSV download).
 
-### 3. Run CLI simulations and generate the unified CSV
+### 3. Run the three contract modules
 
 ```bash
-python -m src.main run                                   # uses data/sim_config.json → data/output_*.csv + unified CSV
-python -m src.main run --profile lunch --algorithm SCAN  # override profile / algorithm
-python -m src.main compare --profile up_peak             # DD vs SCAN vs FCFS on identical traffic
-```
+# ① generator: any contract config → requests.csv
+python -m src.generator.request_generator --config data/example.config.json --output requests.csv --count 200
 
-`src.main` always takes a subcommand: `run` or `compare`.
+# ③ simulator: config + requests.csv → output.csv  (algorithm: dd | scan | fcfs | external)
+python -m src.main --config data/example.config.json --requests requests.csv --algorithm dd --output output.csv
+
+# ② the algorithm as a separate process the simulator talks to over JSON Lines
+python -m src.main --config data/example.config.json --requests requests.csv --algorithm external \
+    --allocator-cmd "python -m src.algorithm --algorithm dd" --output output.csv
+
+# another team's allocator works the same way
+python -m src.main --config their.config.json --requests their_requests.csv --algorithm external \
+    --allocator-cmd "python their_allocator.py" --output output.csv
+
+# the algorithm on its own: contract messages in, Responses out
+echo '{"request_id": "R1", "time_s": 3.1, "src": 0, "dst": 7}' | python -m src.algorithm --config data/example.config.json
+
+# DD vs SCAN vs FCFS on identical traffic (generates traffic when --requests is omitted)
+python -m src.main --config data/sim_config.json --compare --profile lunch
+```
 
 ### 4. Run the multi-profile benchmark
 
 ```bash
 python -m src.benchmark            # 4 profiles × 3 algorithms × 3 seeds + load sweep + HIL → docs/results/
 python -m src.benchmark --quick    # skip load sweep and HIL
+python -m src.benchmark --config data/example.config.json   # any contract config
 ```
 
 ### 5. Run the ESP32 emulator and hardware bridge
@@ -520,12 +589,12 @@ python -m src.benchmark --quick    # skip load sweep and HIL
 python -m tools.esp32_emulator --port 8080 --latency-ms 15
 
 # Terminal 2: let the "board" make every allocation
-python -m src.main run --mode ESP32 --esp32-host 127.0.0.1 --esp32-port 8080
+python -m src.main --mode ESP32 --esp32-host 127.0.0.1 --esp32-port 8080
 python -m src.gui.dashboard --open --mode ESP32 --esp32-host 127.0.0.1 --esp32-port 8080
 
 # Real board (see esp32/README.md for flashing)
-python -m src.main run --mode ESP32 --esp32-host 192.168.1.50
-python -m src.main run --mode ESP32 --transport BLE      # needs: pip install bleak
+python -m src.main --mode ESP32 --esp32-host 192.168.1.50
+python -m src.main --mode ESP32 --transport BLE      # needs: pip install bleak
 ```
 
 If the board does not answer within `timeout_sec`, the bridge falls back to local DD and marks the
@@ -534,7 +603,7 @@ request `FALLBACK`, so a run never stalls.
 ### 6. Run the full test suite
 
 ```bash
-python -m pytest                   # 139 tests (138 pass, 1 skipped without g++)
+python -m pytest -v                # 252 tests (251 pass, 1 skipped without g++)
 python -m pytest -k parity         # firmware parity only
 ESP32_HOST=192.168.1.50 python -m pytest tests/test_bridge_hil.py   # HIL against a real board
 ```
@@ -542,23 +611,32 @@ ESP32_HOST=192.168.1.50 python -m pytest tests/test_bridge_hil.py   # HIL agains
 <details>
 <summary><b>Full CLI reference</b></summary>
 
-**`python -m src.main run`**
+**`python -m src.main`** (the simulator; `python -m src.simulator.engine` is the same)
 ```
---config CONFIG            default: data/sim_config.json
---requests REQUESTS        CSV/JSON request file (default: generate from config)
---profile {uniform,up_peak,down_peak,lunch}
---rate RATE                arrivals per minute
---duration DURATION        seconds
---seed SEED
---algorithm {DD,SCAN,FCFS}
+--config CONFIG            contract SimulationConfig (default: data/sim_config.json)
+--requests REQUESTS        contract requests.csv (default: generate from the config)
+--algorithm {dd,scan,fcfs,external}
+--allocator-cmd CMD        JSON Lines allocator for external (default: python -m src.algorithm --algorithm dd)
+--output OUTPUT            output.csv (default: data/output.csv)
+--summary SUMMARY          KPI JSON (default: data/output_summary.json)
+--compare                  run DD, SCAN and FCFS on the same requests
+--profile {uniform,up_peak,down_peak,lunch}   when generating
+--rate RATE                arrivals per minute when generating
+--duration DURATION        arrival window (s) when generating
+--seed SEED                override the config seed
+--dt DT                    tick (s), default 0.05; results do not depend on it
 --mode {LOCAL,ESP32}
 --transport {HTTP,BLE}
 --esp32-host ESP32_HOST
 --esp32-port ESP32_PORT
 ```
 
-**`python -m src.main compare`**: the same as `run` without `--algorithm`, `--mode`, `--transport`
-and `--esp32-*`.
+**`python -m src.algorithm`**
+```
+--config CONFIG            SimulationConfig (otherwise the first stdin line must be one)
+--algorithm {dd,scan,fcfs}
+stdin: ElevatorState / Request lines        stdout: one Response line per Request
+```
 
 **`python -m src.gui.dashboard`**
 ```
@@ -578,6 +656,7 @@ and `--esp32-*`.
 --config CONFIG
 --seeds SEEDS
 --quick                    skip load sweep and HIL
+--duration DURATION        arrival window per run (s), default 1800
 ```
 
 **`python -m tools.esp32_emulator`**
@@ -589,13 +668,14 @@ and `--esp32-*`.
 
 **`python -m src.generator.request_generator`**
 ```
---config CONFIG
---profile {uniform,up_peak,down_peak,lunch}
---rate RATE                arrivals per minute (overrides config)
---duration DURATION        seconds (overrides config)
---seed SEED
---out OUT                  output .csv or .json
---all                      write data/requests_<profile>.csv for every profile
+--config CONFIG            contract SimulationConfig (required)
+--output OUTPUT            requests.csv to write (required)
+--profile {uniform,up_peak,down_peak,lunch}   default: from metadata.building_type
+--count COUNT              number of requests (instead of --duration)
+--duration DURATION        arrival window in seconds (default 1800)
+--rate RATE                arrivals per minute (default: from metadata.occupants)
+--seed SEED                override the config seed
+--lunch-share SHARE        lobby share of lunch traffic (default 0.5)
 ```
 
 **Dashboard REST API**
@@ -604,18 +684,20 @@ and `--esp32-*`.
 |---|---|---|
 | GET | `/api/state` | Full live state: cars, sensors, waiting passengers, KPIs, ESP32 link |
 | POST | `/api/control` | Start, pause, step, reset, speed, algorithm, profile, mode, door block/clear |
-| POST | `/api/call` | Manual destination call `{src, target}` |
+| POST | `/api/call` | Manual destination call `{src, dst}` (validated by rule 6) |
 | GET / POST | `/api/compare` | Last / new FCFS vs SCAN vs DD comparison |
 | GET | `/api/race?profile=&rate=&duration=&seed=&frame_dt=` | 3D race frames |
-| GET | `/api/export/unified.csv` | Download the unified output |
+| GET | `/api/export/output.csv` | Download the live run's contract `output.csv` |
 
 </details>
 
 <details>
 <summary><b>Extending the system</b></summary>
 
-- **New algorithm:** subclass `Allocator`, implement `costs()`, then register it in `ALLOCATORS` (used by `make_allocator`).
-- **New routing behaviour:** subclass `RoutingPolicy` and set it as the allocator's `routing_policy`.
+- **New algorithm:** subclass `Allocator`, implement `cost()`, then register it in `ALLOCATORS` (used by
+  `make_allocator`); or write any program that speaks the contract over JSON Lines and run it with
+  `--algorithm external --allocator-cmd ...`.
+- **New routing behaviour:** subclass `RoutingPolicy` and select it in `Simulator.__init__`.
 - **New transport:** subclass `_RemoteBridge` and implement `_exchange(payload) -> bytes`.
 - **Changing the DD core:** edit `src/core/dd_core.py`, copy it to `esp32/micropython/`, mirror the
   change in `dd_core.h`, then run `python -m pytest -k parity`.

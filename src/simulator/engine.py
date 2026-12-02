@@ -1,18 +1,38 @@
-"""Time-stepped building simulation engine."""
+"""Building simulation engine (the "simulator" of ``CONTRACT.md``).
+
+Input:  a contract ``SimulationConfig`` + a contract ``requests.csv``.
+Output: a contract ``output.csv`` (3 rows per request).
+
+The simulator owns the clock and the physics.  It allocates each call the
+instant it arrives (online, no future knowledge) through one of:
+
+* ``LOCAL``    - the standalone algorithm in-process, via contract messages;
+* ``EXTERNAL`` - any JSON Lines allocator process, via contract messages;
+* ``ESP32``    - the Destination Dispatch firmware (hardware in the loop).
+
+Time advances in fixed ticks (for the GUI), but calls are dispatched at
+their exact ``time_s`` and the car kinematics are integrated analytically,
+so the output does not depend on the tick size.
+
+Run as a module: ``python -m src.simulator.engine`` (same CLI as ``src.main``).
+"""
 from __future__ import annotations
 
+import random
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Optional, Sequence
 
+from ..algorithm import AllocatorService
 from ..core import dd_core
-from ..core.allocator import Allocator, make_allocator
+from ..core.allocator import make_allocator
 from ..core.building import Building
 from ..core.config import ALGORITHMS, SimConfig
-from ..core.esp32_bridge import HardwareBridge, make_bridge
+from ..core.esp32_bridge import HardwareBridge, LocalBridge, make_bridge
 from ..core.metrics import MetricsLogger
 from ..core.models import CallRequest, Passenger
-from ..core.routing import CollectivePolicy
+from ..core.routing import CollectivePolicy, SequentialPolicy
+from .allocation import ContractBridge, InProcessClient, SubprocessClient
 
 
 @dataclass
@@ -23,50 +43,70 @@ class SimulationResult:
     end_time: float
 
     def write_outputs(self, output) -> dict[str, Path]:
-        """Write every output file named in ``cfg.output`` (or the given OutputSpec):
-        stop log, enriched request list, KPI summary and the unified CSV."""
-        o = output  # OutputSpec
-        m = self.metrics
-        return {
-            "stop_log": m.write_stop_log(o.stop_log_csv),
-            "assignments": m.write_assignments(o.assignments_csv),
-            "summary": m.write_summary(self.summary, o.summary_json),
-            "unified": m.write_unified(o.unified_csv),
-        }
+        """Write ``output.csv`` and the KPI summary named in an :class:`OutputSpec`."""
+        return {"output": self.metrics.write_output(output.output_csv),
+                "summary": self.metrics.write_summary(self.summary, output.summary_json)}
+
+
+def make_endpoint(cfg: SimConfig) -> HardwareBridge:
+    """Allocation endpoint for ``cfg.simulation.allocation_mode``."""
+    s = cfg.simulation
+    if s.allocation_mode == "LOCAL":
+        return ContractBridge(InProcessClient(AllocatorService(cfg.contract, s.algorithm)), cfg.contract)
+    if s.allocation_mode == "EXTERNAL":
+        return ContractBridge(SubprocessClient(s.allocator_cmd, cfg.contract), cfg.contract)
+    return make_bridge(cfg, make_allocator("DD", cfg.contract))
+
+
+def reference_bridge(cfg: SimConfig, algorithm: str = "DD") -> LocalBridge:
+    """In-process strategy on the simulator's *exact* car snapshots (the
+    reference the ESP32 firmware is checked against)."""
+    return LocalBridge(make_allocator(algorithm, cfg.contract))
 
 
 class Simulator:
-    """Owns the clock, dispatches calls through a :class:`HardwareBridge`
-    the moment they arrive (online - no future knowledge) and advances the
-    physics of every car with a fixed time step."""
-
     def __init__(self, cfg: SimConfig, requests: Iterable[CallRequest] = (),
-                 bridge: Optional[HardwareBridge] = None, allocator: Optional[Allocator] = None) -> None:
+                 bridge: Optional[HardwareBridge] = None) -> None:
         self.cfg = cfg
-        b = cfg.building
-        self.allocator = allocator or make_allocator(cfg.simulation.algorithm, cfg.elevator.to_params(),
-                                                     b.min_floor, b.max_floor)
-        self.bridge = bridge or make_bridge(cfg, self.allocator)
-        self.building = Building(b, cfg.elevator, self.allocator.routing_policy)
+        self.contract = cfg.contract
+        s = cfg.simulation
+        self.algorithm = "EXTERNAL" if s.allocation_mode == "EXTERNAL" else s.algorithm
+        # car routing is simulator-side: FCFS cars serve strictly in order
+        policy = SequentialPolicy if s.algorithm == "FCFS" else CollectivePolicy
+        self.building = Building(cfg.building, policy)
         self.metrics = MetricsLogger()
         self.now = 0.0
-        self.dt = cfg.simulation.time_step_sec
-        self._pending: list[CallRequest] = sorted(requests, key=lambda r: (r.time, r.request_id))
-        self._cursor = 0
-        self._next_id = max((r.request_id for r in self._pending), default=-1) + 1
-        for r in self._pending:
+        self.dt = s.time_step_sec
+        self._pending: list[CallRequest] = []
+        self._ids: set[str] = set()
+        for r in requests:
             self._validate(r)
+            self._pending.append(r)
+        self._pending.sort(key=lambda r: r.time_s)
+        self._cursor = 0
+        self._manual = 0
+        #: one standard-normal draw per request, in dispatch order (seeded)
+        self._board_rng = random.Random(cfg.seed)
+        self.bridge = bridge if bridge is not None else make_endpoint(cfg)
+        self.mode = getattr(self.bridge, "name", s.allocation_mode)
+        self._contract_states = getattr(self.bridge, "contract_states", False)
 
     # --------------------------------------------------------------- calls
     def _validate(self, r: CallRequest) -> None:
-        if not (self.building.contains(r.src) and self.building.contains(r.target)):
-            raise ValueError(f"request {r.request_id} has floors outside the building")
+        self.contract.check_request(r.to_contract())                   # rule 6
+        if r.request_id in self._ids:
+            raise ValueError(f"duplicate request_id '{r.request_id}'")
+        self._ids.add(r.request_id)
 
-    def inject(self, src: int, target: int) -> CallRequest:
+    def inject(self, src: int, dst: int) -> CallRequest:
         """Add a call 'now' (used by the interactive GUI)."""
-        r = CallRequest(self._next_id, round(self.now, 3), int(src), int(target))
+        self._manual += 1
+        rid = f"M{self._manual}"
+        while rid in self._ids:
+            self._manual += 1
+            rid = f"M{self._manual}"
+        r = CallRequest(rid, round(self.now, 3), int(src), int(dst))
         self._validate(r)
-        self._next_id += 1
         self._pending.insert(self._cursor, r)
         return r
 
@@ -81,18 +121,20 @@ class Simulator:
             raise ValueError(f"no elevator {elevator_id}")
         self.building.elevator(elevator_id).set_door_obstructed(obstructed)
 
-    def _dispatch(self, r: CallRequest) -> None:
+    def _dispatch(self, r: CallRequest, t: float) -> None:
         p = Passenger(r)
         self.metrics.on_request(p)
-        states = self.building.snapshots()
+        snapshots = self.building.snapshots()
+        states = self.building.contract_states(t) if self._contract_states else snapshots
         result = self.bridge.allocate(r, states)
         car = self.building.elevator(result.elevator_id)
-        p.assign_time = self.now
+        p.assign_time = t
         if isinstance(car.policy, CollectivePolicy):
-            pred = dd_core.simulate(states[result.elevator_id], self.cfg.elevator.to_params(), [r.src, r.target])
+            pred = dd_core.simulate(snapshots[result.elevator_id], None, [r.src, r.dst])
             if pred["new_arrival"] >= 0:
-                p.predicted_arrival = self.now + pred["new_arrival"]
-        car.assign(p)
+                p.predicted_arrival = t + pred["new_arrival"]
+        car.assign(p)                                                  # rejects rule-8 violations
+        p.boarding_s = car.spec.boarding_time_s.draw(self._board_rng.gauss(0.0, 1.0))
         self.metrics.on_allocation(r.request_id, result)
 
     # --------------------------------------------------------------- clock
@@ -100,21 +142,36 @@ class Simulator:
     def arrivals_done(self) -> bool:
         return self._cursor >= len(self._pending)
 
+    @property
+    def horizon(self) -> float:
+        d = self.cfg.simulation.duration_sec
+        last = self._pending[-1].time_s if self._pending else 0.0
+        return last if d is None else d
+
     def step(self) -> None:
-        """Advance one time step: dispatch due calls, then move every car."""
-        while self._cursor < len(self._pending) and self._pending[self._cursor].time <= self.now + 1e-9:
-            self._dispatch(self._pending[self._cursor])
+        """Advance one tick; calls due inside it are dispatched at their exact time."""
+        end = self.now + self.dt
+        t = self.now
+        while self._cursor < len(self._pending) and self._pending[self._cursor].time_s < end - 1e-12:
+            r = self._pending[self._cursor]
+            rt = max(r.time_s, t)
+            if rt > t:
+                self.building.step(t, rt - t, self.metrics.on_stop_event)
+                t = rt
+            self._dispatch(r, t)
             self._cursor += 1
-        self.building.step(self.now, self.dt, self.metrics.on_stop_event)
-        self.now = round(self.now + self.dt, 9)
+        if end > t:
+            self.building.step(t, end - t, self.metrics.on_stop_event)
+        self.now = round(end, 9)
 
     def finished(self) -> bool:
         s = self.cfg.simulation
-        if self.now < s.duration_sec:
+        h = self.horizon
+        if self.now < h:
             return False
         if not s.drain:
             return True
-        if self.now >= s.duration_sec + s.max_drain_sec:
+        if self.now >= h + s.max_drain_sec:
             return True
         return self.arrivals_done and self.building.is_quiescent()
 
@@ -123,9 +180,11 @@ class Simulator:
             self.step()
         return self.result()
 
+    def close(self) -> None:
+        self.bridge.close()
+
     def result(self) -> SimulationResult:
-        summary = self.metrics.summary(self.building.elevators, self.allocator.name,
-                                       self.cfg.simulation.allocation_mode)
+        summary = self.metrics.summary(self.building.elevators, self.algorithm, self.mode)
         summary["end_time"] = round(self.now, 3)
         errs = [abs(p.dropoff_time - p.predicted_arrival) for p in self.metrics.completed
                 if p.predicted_arrival is not None]
@@ -138,16 +197,19 @@ class Simulator:
         waiting_by_floor: dict[int, list[list[int]]] = {}
         for e in self.building:
             for p in e.waiting:
-                waiting_by_floor.setdefault(p.request.src, []).append([p.request.target, e.elevator_id])
+                waiting_by_floor.setdefault(p.request.src, []).append([p.request.dst, e.elevator_id])
+        b = self.cfg.building
         return {
             "time": round(self.now, 2),
-            "algorithm": self.allocator.name,
-            "mode": self.cfg.simulation.allocation_mode,
-            "floors": [self.cfg.building.min_floor, self.cfg.building.max_floor],
+            "algorithm": self.algorithm,
+            "mode": self.mode,
+            "building": b.name,
+            "floors": [b.min_floor, b.max_floor],
+            "building_floors": list(b.floors),
+            "lobby": b.lobby_floor,
             "elevators": [e.view() for e in self.building],
             "waiting": {str(k): v for k, v in waiting_by_floor.items()},
-            "metrics": self.metrics.summary(self.building.elevators, self.allocator.name,
-                                            self.cfg.simulation.allocation_mode),
+            "metrics": self.metrics.summary(self.building.elevators, self.algorithm, self.mode),
             "upcoming": len(self._pending) - self._cursor,
         }
 
@@ -165,8 +227,8 @@ def _improvement(dd: float, base: float) -> Optional[float]:
 
 def compare_algorithms(cfg: SimConfig, requests: Sequence[CallRequest],
                        algorithms: Sequence[str] = ALGORITHMS) -> dict:
-    """Run the *same* request list through each algorithm (LOCAL allocation)
-    and return the summaries plus DD's % improvement over each baseline."""
+    """Run the *same* request list through each algorithm (LOCAL, contract
+    messages) and return the summaries plus DD's % improvement."""
     reqs = list(requests)
     rows = []
     for algo in algorithms:
@@ -179,3 +241,11 @@ def compare_algorithms(cfg: SimConfig, requests: Sequence[CallRequest],
             improvement[base] = {k: _improvement(by_algo["DD"].get(k) or 0.0, by_algo[base].get(k) or 0.0)
                                  for k in COMPARE_KPIS}
     return {"requests": len(reqs), "results": rows, "dd_improvement_pct": improvement}
+
+
+if __name__ == "__main__":
+    import sys
+
+    from ..main import main
+
+    sys.exit(main())

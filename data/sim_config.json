@@ -1,45 +1,65 @@
 {
+  "seed": 42,
   "building": {
-    "min_floor": 0,
-    "max_floor": 19,
-    "num_elevators": 4,
-    "lobby_floor": 0
-  },
-  "elevator": {
-    "capacity": 12,
-    "speed_floors_per_sec": 1.0,
-    "door_open_time": 2.0,
-    "door_close_time": 2.0,
-    "passenger_transfer_time": 1.0,
-    "accel_decel_delay": 2.0
-  },
-  "simulation": {
-    "duration_sec": 1800,
-    "time_step_sec": 0.05,
-    "drain": true,
-    "max_drain_sec": 3600,
-    "allocation_mode": "LOCAL",
-    "algorithm": "DD",
-    "random_seed": 42
-  },
-  "traffic": {
-    "profile": "up_peak",
-    "arrival_rate_per_min": 12.0,
-    "lunch_lobby_share": 0.5
-  },
-  "esp32": {
-    "transport": "HTTP",
-    "host": "192.168.4.1",
-    "port": 80,
-    "timeout_sec": 1.5,
-    "fallback_to_local": true,
-    "ble_device_name": "ESP32-DD-Allocator"
-  },
-  "output": {
-    "requests_csv": "data/requests.csv",
-    "stop_log_csv": "data/output_log.csv",
-    "assignments_csv": "data/output_requests.csv",
-    "summary_json": "data/output_summary.json",
-    "unified_csv": "data/unified_simulation_output.csv"
+    "name": "Smart Elevator Tower",
+    "address": "Simulation lab",
+    "floors": { "min": -2, "max": 19 },
+    "metadata": {
+      "building_type": "office",
+      "lobby_floor": 0,
+      "occupants": 1200,
+      "timezone": "Asia/Jerusalem",
+      "notes": "Three local cars serve every floor; E4 is an express car (lobby + floors 10-19)."
+    },
+    "elevators": [
+      {
+        "id": "E1",
+        "floors": { "min": -2, "max": 19 },
+        "initial_floor": 0,
+        "max_weight_kg": 1000,
+        "max_persons": 12,
+        "door_open_s": 2.0,
+        "door_close_s": 2.0,
+        "max_speed_floors_per_s": 1.0,
+        "acceleration_floors_per_s2": 0.5,
+        "boarding_time_s": { "mean": 1.0, "std": 0.25, "min": 0.3 }
+      },
+      {
+        "id": "E2",
+        "floors": { "min": -2, "max": 19 },
+        "initial_floor": 0,
+        "max_weight_kg": 1000,
+        "max_persons": 12,
+        "door_open_s": 2.0,
+        "door_close_s": 2.0,
+        "max_speed_floors_per_s": 1.0,
+        "acceleration_floors_per_s2": 0.5,
+        "boarding_time_s": { "mean": 1.0, "std": 0.25, "min": 0.3 }
+      },
+      {
+        "id": "E3",
+        "floors": { "min": -2, "max": 19 },
+        "initial_floor": 0,
+        "max_weight_kg": 1000,
+        "max_persons": 12,
+        "door_open_s": 2.0,
+        "door_close_s": 2.0,
+        "max_speed_floors_per_s": 1.0,
+        "acceleration_floors_per_s2": 0.5,
+        "boarding_time_s": { "mean": 1.0, "std": 0.25, "min": 0.3 }
+      },
+      {
+        "id": "E4",
+        "floors": [0, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19],
+        "initial_floor": 0,
+        "max_weight_kg": 1600,
+        "max_persons": 20,
+        "door_open_s": 1.8,
+        "door_close_s": 2.2,
+        "max_speed_floors_per_s": 1.6,
+        "acceleration_floors_per_s2": 0.6,
+        "boarding_time_s": { "mean": 1.0, "std": 0.2, "min": 0.3 }
+      }
+    ]
   }
 }

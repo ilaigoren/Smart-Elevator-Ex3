@@ -1,4 +1,7 @@
-# Core, simulator, generator and GUI need only the Python 3.10+ standard library.
+# Python 3.10+.
+
+# CONTRACT.md schema validation (docs/elevator-contract.schema.json, draft 2020-12)
+jsonschema>=4.18
 
 # Tests
 pytest>=7.0

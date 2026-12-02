@@ -114,16 +114,20 @@ flowchart TB
 
 ```json
 {
-  "req": {"id": 17, "time": 312.4, "src": 0, "target": 12},
+  "req": {"id": "R17", "src": 0, "dst": 12},
   "elevators": [
-    {"id": 0, "pos": 7.35, "dir": 1, "moving": true, "busy": 0.0, "cap": 12,
-     "riders": [9, 14], "waiting": [[11, 3]]}
-  ],
-  "params": {"speed": 1.0, "door_open": 2.0, "door_close": 2.0, "transfer": 1.0, "accel": 2.0}
+    {"id": 0, "pos": 7.35, "dir": 1, "moving": true, "v": 1.0, "busy": 0.0, "cap": 12,
+     "riders": [9, 14], "waiting": [[11, 3]],
+     "phys": {"vmax": 1.0, "acc": 0.5, "door_open": 2.0, "door_close": 2.0, "board": 1.0}}
+  ]
 }
 ```
 
-**Response:** `{"request_id": 17, "elevator_id": 2, "costs": [..K floats..], "algo": "DD", "compute_us": <int>}`.
+Only the cars whose contract `floors` contain both `src` and `dst` are sent, each with its own
+physics (`phys`, CONTRACT.md Section 7) and current speed `v`.
+
+**Response:** `{"request_id": "R17", "elevator_id": 2, "costs": [..floats..], "algo": "DD", "compute_us": <int>}`
+(`elevator_id` is the car index; the PC maps it back to the contract id such as `"E3"`).
 `compute_us` is the on-board time spent in `choose_elevator`, measured with `ticks_us()` / `micros()`.
 
 The PC stays the single source of truth for physics. The ESP32 is stateless and pure:
@@ -156,3 +160,14 @@ so a dead link cannot stall the simulation with repeated timeouts.
 4. **Zero runtime dependencies.** Core, simulator, generator and GUI use only the
    standard library. `pytest` is needed for tests, `matplotlib` for charts, and `bleak`
    only for BLE.
+
+## Contract boundary (CONTRACT.md)
+
+In `LOCAL` and `EXTERNAL` allocation modes the simulator and the allocation algorithm exchange only
+the course contract's messages: before each `Request` the simulator reports an `ElevatorState`
+(`elevator_id`, `time_s`, last floor passed, ordered stop `queue`, `persons`, `load_kg`) for every car,
+and the algorithm answers with a `Response` `{request_id, elevator_id}`. The algorithm
+([src/algorithm/](../src/algorithm/)) keeps its own model of each car and corrects it from these
+reports; it imports nothing from the simulator or the generator, and runs either in-process or as a
+separate JSON Lines process (`python -m src.algorithm`). The `ESP32` mode above is the
+hardware-in-the-loop path and sends the firmware exact snapshots instead.

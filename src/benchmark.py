@@ -1,7 +1,11 @@
 """Benchmark DD vs SCAN vs FCFS across traffic profiles + HIL latency.
 
-    python -m src.benchmark                 # full run (~1 min), writes docs/results/
+    python -m src.benchmark                 # full run, writes docs/results/
     python -m src.benchmark --seeds 1 --quick
+    python -m src.benchmark --config data/example.config.json
+
+Any contract ``SimulationConfig`` works; each algorithm runs through the
+contract interface (ElevatorState + Request -> Response).
 
 Outputs (in ``docs/results/``):
     benchmark.csv        one row per (profile, algorithm, seed)
@@ -21,8 +25,9 @@ from pathlib import Path
 from typing import Optional
 
 from .core.config import ALGORITHMS, TRAFFIC_PROFILES, SimConfig
+from .core.contract import safe_console
 from .generator.request_generator import RequestGenerator
-from .simulator.engine import Simulator
+from .simulator.engine import Simulator, reference_bridge
 
 OUT = Path("docs/results")
 METRICS = ["requests", "completed", "avg_wait", "p95_wait", "max_wait", "avg_ride", "avg_total",
@@ -31,7 +36,8 @@ COLORS = {"DD": "#257de0", "SCAN": "#f47230", "FCFS": "#00b894"}   # validated c
 
 
 def run_one(cfg: SimConfig, profile: str, algo: str, seed: int, rate: Optional[float] = None) -> dict:
-    gen = RequestGenerator(cfg, profile, seed=seed, rate_per_min=rate)
+    gen = RequestGenerator(cfg.contract, profile, seed=seed, rate_per_min=rate or cfg.rate,
+                           duration_sec=cfg.simulation.duration_sec)
     reqs = gen.generate()
     c = cfg.with_overrides(simulation={"algorithm": algo, "allocation_mode": "LOCAL"})
     s = Simulator(c, reqs).run().summary
@@ -67,7 +73,8 @@ def hil_latency(cfg: SimConfig, n_requests_profile: str = "lunch") -> dict:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from tools.esp32_emulator import start_emulator
 
-    reqs = RequestGenerator(cfg, n_requests_profile, seed=1, duration_sec=600).generate()
+    reqs = RequestGenerator(cfg.contract, n_requests_profile, seed=1, rate_per_min=cfg.rate,
+                            duration_sec=600).generate()
     out = {}
     srv, port = start_emulator()
     # same firmware, plus a 15 ms injected round trip to mimic a typical WiFi link
@@ -81,7 +88,8 @@ def hil_latency(cfg: SimConfig, n_requests_profile: str = "lunch") -> dict:
              {"host": "127.0.0.1", "port": port_wifi, "fallback_to_local": False}),
         ):
             c = cfg.with_overrides(simulation={"algorithm": "DD", **sim_over}, esp32=esp_over)
-            sim = Simulator(c, reqs)
+            # the in-process reference runs the same DD core on the same exact snapshots
+            sim = Simulator(c, reqs, bridge=reference_bridge(c) if sim_over["allocation_mode"] == "LOCAL" else None)
             s = sim.run().summary
             lat = sorted(a.latency_ms for a in sim.metrics.allocations.values())
             out[label] = {"requests": len(lat), "avg_ms": round(statistics.fmean(lat), 3),
@@ -165,8 +173,10 @@ def main(argv: Optional[list[str]] = None) -> None:
     ap.add_argument("--config", default="data/sim_config.json")
     ap.add_argument("--seeds", type=int, default=3)
     ap.add_argument("--quick", action="store_true", help="skip load sweep and HIL")
+    ap.add_argument("--duration", type=float, default=1800.0, help="arrival window per run (s)")
     a = ap.parse_args(argv)
-    cfg = SimConfig.load(a.config)
+    safe_console()
+    cfg = SimConfig.load(a.config, simulation={"duration_sec": a.duration})
     OUT.mkdir(parents=True, exist_ok=True)
     seeds = list(range(1, a.seeds + 1))
 

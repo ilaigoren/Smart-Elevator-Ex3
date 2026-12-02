@@ -4,17 +4,21 @@ The simulator never talks to an allocator directly; it talks to a
 :class:`HardwareBridge`.  This makes the allocation location a configuration
 detail (``allocation_mode`` = ``LOCAL`` | ``ESP32``):
 
-* :class:`LocalBridge`      - in-process call to an :class:`Allocator`.
+* :class:`LocalBridge`      - in-process call to an :class:`Allocator` on
+                              exact simulator snapshots (reference for HIL).
 * :class:`Esp32HttpBridge`  - HTTP ``POST /allocate`` to the ESP32 over WiFi.
 * :class:`Esp32BleBridge`   - Nordic-UART-style GATT exchange over BLE
                               (requires the optional ``bleak`` package).
 
 Wire protocol (identical for HTTP and BLE)::
 
-    request  {"req": {"id", "time", "src", "target"},
-              "elevators": [<Elevator.snapshot()>...],
-              "params": {"speed", "door_open", "door_close", "transfer", "accel"}}
-    response {"request_id": int, "elevator_id": int, "costs": [float...], "algo": "DD"}
+    request  {"req": {"id", "src", "dst"},
+              "elevators": [<Elevator.snapshot()>...]}     # each with "phys"
+    response {"request_id": ..., "elevator_id": int, "costs": [float...], "algo": "DD"}
+
+The firmware has no notion of per-car floor sets, so the bridge sends only
+the cars that stop at both ``src`` and ``dst`` (contract rule 8 holds for
+whatever the board answers).  ``elevator_id`` is the car index.
 
 BLE framing: UTF-8 JSON terminated by ``\\n``, split into chunks no larger
 than the negotiated ATT payload.
@@ -46,8 +50,13 @@ class BridgeError(RuntimeError):
     pass
 
 
-def build_payload(request: CallRequest, states: Sequence[dict], params: dict) -> dict:
-    return {"req": request.to_wire(), "elevators": list(states), "params": dict(params)}
+def build_payload(request: CallRequest, states: Sequence[dict]) -> dict:
+    return {"req": request.to_wire(), "elevators": list(states)}
+
+
+def eligible_states(request: CallRequest, states: Sequence[dict], config) -> list[dict]:
+    cars = config.building.elevators
+    return [s for s in states if cars[int(s["id"])].serves(request.src, request.dst)]
 
 
 def healthy_states(states: Sequence[dict]) -> list[dict]:
@@ -109,8 +118,8 @@ class _RemoteBridge(HardwareBridge):
     #: ... for this many requests before probing it again
     BREAKER_COOLDOWN = 25
 
-    def __init__(self, params: dict, fallback: Optional[Allocator], timeout_sec: float) -> None:
-        self.params = dict(params)
+    def __init__(self, config, fallback: Optional[Allocator], timeout_sec: float) -> None:
+        self.config = config
         self.fallback = fallback
         self.timeout_sec = timeout_sec
         self.errors: list[str] = []
@@ -130,8 +139,10 @@ class _RemoteBridge(HardwareBridge):
         if self._skip > 0 and self.fallback is not None:   # board considered offline
             self._skip -= 1
             return self._fallback(request, states, t0)
-        wire_states = healthy_states(states)
-        payload = json.dumps(build_payload(request, wire_states, self.params), separators=(",", ":")).encode()
+        wire_states = healthy_states(eligible_states(request, states, self.config))
+        if not wire_states:
+            raise BridgeError(f"request {request.request_id}: no elevator stops at both floors")
+        payload = json.dumps(build_payload(request, wire_states), separators=(",", ":")).encode()
         try:
             raw = self._exchange(payload)
             eid, costs = parse_response(raw, wire_states)
@@ -154,9 +165,9 @@ class Esp32HttpBridge(_RemoteBridge):
     name = "ESP32-HTTP"
     source = "ESP32-HTTP"
 
-    def __init__(self, host: str, port: int, params: dict, fallback: Optional[Allocator] = None,
+    def __init__(self, host: str, port: int, config, fallback: Optional[Allocator] = None,
                  timeout_sec: float = 1.5) -> None:
-        super().__init__(params, fallback, timeout_sec)
+        super().__init__(config, fallback, timeout_sec)
         self.host, self.port = host, port
 
     def health(self) -> dict:
@@ -192,9 +203,9 @@ class Esp32BleBridge(_RemoteBridge):
     name = "ESP32-BLE"
     source = "ESP32-BLE"
 
-    def __init__(self, device_name: str, params: dict, fallback: Optional[Allocator] = None,
+    def __init__(self, device_name: str, config, fallback: Optional[Allocator] = None,
                  timeout_sec: float = 3.0, address: Optional[str] = None) -> None:
-        super().__init__(params, fallback, timeout_sec)
+        super().__init__(config, fallback, timeout_sec)
         try:
             import bleak  # noqa: F401
         except ImportError as exc:  # pragma: no cover - depends on host
@@ -253,14 +264,11 @@ class Esp32BleBridge(_RemoteBridge):
 
 
 def make_bridge(cfg, allocator: Allocator) -> HardwareBridge:
-    """Factory used by the simulator: honours ``simulation.allocation_mode``."""
-    if cfg.simulation.allocation_mode == "LOCAL":
-        return LocalBridge(allocator)
+    """ESP32 hardware-in-the-loop bridge for ``allocation_mode == "ESP32"``."""
     if cfg.simulation.algorithm != "DD":
         raise BridgeError("ESP32 mode runs the Destination Dispatch firmware; set algorithm to 'DD'")
     h = cfg.esp32
     fallback = allocator if h.fallback_to_local else None
-    params = cfg.elevator.to_params()
     if h.transport == "HTTP":
-        return Esp32HttpBridge(h.host, h.port, params, fallback, h.timeout_sec)
-    return Esp32BleBridge(h.ble_device_name, params, fallback, h.timeout_sec)
+        return Esp32HttpBridge(h.host, h.port, cfg.contract, fallback, h.timeout_sec)
+    return Esp32BleBridge(h.ble_device_name, cfg.contract, fallback, h.timeout_sec)

@@ -18,28 +18,39 @@ where $t_i$ is the call time, $s_i$ the origin floor and $d_i$ the destination f
 The passenger's travel direction is $\delta_i = \operatorname{sgn}(d_i - s_i) \in \{-1, +1\}$.
 Requests arrive **online**: at time $t$ the controller knows only $\{r_i : t_i \le t\}$.
 
-## 2. Physical parameters (from `sim_config.json`)
+## 2. Physical parameters (per car, from the contract `SimulationConfig`)
 
-| Symbol | Meaning | Config key |
+| Symbol | Meaning | Contract key (`Elevator`) |
 |---|---|---|
-| $C$ | car capacity (passengers) | `capacity` |
-| $v$ | cruise speed (floors/s) | `speed_floors_per_sec` |
-| $\tau_o$, $\tau_c$ | door opening / closing time | `door_open_time`, `door_close_time` |
-| $\tau_p$ | transfer time per boarding or alighting passenger | `passenger_transfer_time` |
-| $\alpha$ | total acceleration + deceleration overhead per trip | `accel_decel_delay` |
+| $F_k$ | floors car $k$ stops at (may skip floors) | `floors` |
+| $C_k$ | car capacity (passengers) | `max_persons` |
+| $v_k$ | maximum speed (floors/s) | `max_speed_floors_per_s` |
+| $a_k$ | constant acceleration = deceleration (floors/s²) | `acceleration_floors_per_s2` |
+| $\tau_o$, $\tau_c$ | door opening / closing time | `door_open_s`, `door_close_s` |
+| $b_i$ | boarding (= alighting) time of passenger $i$ | `boarding_time_s` |
 
-Travel time between two stops at floors $a \ne b$, starting from rest:
+$b_i = \max(b_{\min}, \mu + \sigma z_i)$ with $z_i \sim \mathcal N(0,1)$ drawn from a generator seeded by
+the config `seed`, one draw per request in request order.
 
-$$
-T_{\text{trip}}(a,b) = \alpha + \frac{|a-b|}{v}
-\qquad\text{(}\tfrac{\alpha}{2}\text{ if the car is already moving).}
-$$
-
-Dwell time of a stop with $n_a$ alighting and $n_b$ boarding passengers:
+Travel time over a distance $D = |a-b|$ floors, starting at speed $u$ and ending at rest
+(trapezoidal profile; triangular when $v_k$ is not reached):
 
 $$
-T_{\text{dwell}} = \tau_o + \tau_p (n_a + n_b) + \tau_c .
+\hat v = \min\!\Big(v_k,\ \sqrt{a_k D + u^2/2}\Big),\qquad
+T_{\text{trip}} = \frac{\hat v - u}{a_k} + \frac{D - \frac{\hat v^2 - u^2}{2a_k} - \frac{\hat v^2}{2a_k}}{\hat v} + \frac{\hat v}{a_k}.
 $$
+
+From rest this is $D/v_k + v_k/a_k$ when $D \ge v_k^2/a_k$, else $2\sqrt{D/a_k}$. A moving car cannot
+stop within its braking distance $u^2/(2a_k)$.
+
+Dwell time of a stop with alighting set $A$ and boarding set $B$:
+
+$$
+T_{\text{dwell}} = \tau_o + \sum_{i \in A \cup B} b_i + \tau_c .
+$$
+
+Pickup and drop-off happen when the doors have finished opening (contract `output.csv`).
+A request $r_i$ may only be assigned to a car with $s_i, d_i \in F_k$.
 
 ## 3. State variables (car $k$ at time $t$)
 

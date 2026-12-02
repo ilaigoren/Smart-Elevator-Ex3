@@ -1,22 +1,19 @@
-"""Building aggregate: owns the shafts/cars and the floor range."""
+"""Building aggregate: owns the cars, built from a contract ``Building``."""
 from __future__ import annotations
 
-from typing import Iterator
+from typing import Iterator, Optional
 
-from .config import BuildingSpec, ElevatorSpec
+from .config import BuildingConfig
 from .elevator import Elevator
 from .routing import RoutingPolicy
 
 
 class Building:
-    def __init__(self, spec: BuildingSpec, elevator_spec: ElevatorSpec, policy_factory: type[RoutingPolicy]) -> None:
+    def __init__(self, spec: BuildingConfig, policy_factory: type[RoutingPolicy]) -> None:
         self.spec = spec
-        self.elevator_spec = elevator_spec
-        self.elevators: list[Elevator] = [
-            Elevator(i, elevator_spec, spec.min_floor, spec.max_floor,
-                     start_floor=spec.lobby_floor, policy=policy_factory())
-            for i in range(spec.num_elevators)
-        ]
+        self.elevators: list[Elevator] = [Elevator(i, e, policy=policy_factory())
+                                          for i, e in enumerate(spec.elevators)]
+        self._by_name = {e.name: e for e in self.elevators}
 
     def __iter__(self) -> Iterator[Elevator]:
         return iter(self.elevators)
@@ -25,17 +22,23 @@ class Building:
         return len(self.elevators)
 
     @property
-    def floors(self) -> range:
-        return range(self.spec.min_floor, self.spec.max_floor + 1)
+    def floors(self) -> tuple[int, ...]:
+        return self.spec.floors.values
 
     def contains(self, floor: int) -> bool:
-        return self.spec.min_floor <= floor <= self.spec.max_floor
+        return floor in self.spec.floors
 
     def elevator(self, elevator_id: int) -> Elevator:
         return self.elevators[elevator_id]
 
+    def by_name(self, name: str) -> Optional[Elevator]:
+        return self._by_name.get(name)
+
     def snapshots(self) -> list[dict]:
         return [e.snapshot() for e in self.elevators]
+
+    def contract_states(self, now: float) -> list[dict]:
+        return [e.contract_state(now) for e in self.elevators]
 
     def step(self, now: float, dt: float, sink=None) -> None:
         for e in self.elevators:

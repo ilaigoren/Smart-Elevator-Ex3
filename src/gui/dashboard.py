@@ -10,7 +10,8 @@ The simulation runs in a background thread at an adjustable speed-up.  The
 browser polls ``GET /api/state`` ~10x per second and sends commands with
 ``POST /api/control`` (run/pause/step/reset/obstruct), ``POST /api/call``
 (manual destination calls) and ``POST /api/compare`` (FCFS vs SCAN vs DD on the
-loaded traffic).  ``GET /api/export/unified.csv`` downloads the unified output.
+loaded traffic).  ``GET /api/export/output.csv`` downloads the contract
+``output.csv`` of the live run (ASSIGN/PICKUP/DROPOFF rows).
 ``GET /api/race?profile=up_peak&rate=12&duration=300&seed=42`` runs the
 three-way lock-step race (FCFS / SCAN / DD on one request list) and returns
 the time-stepped frames replayed by the 3D race view.
@@ -30,7 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Optional
 
-from ..core.config import ALGORITHMS, ALLOCATION_MODES, TRAFFIC_PROFILES, TRANSPORTS, SimConfig
+from ..core.config import ALGORITHMS, TRAFFIC_PROFILES, TRANSPORTS, SimConfig
 from ..core.esp32_bridge import BridgeError
 from ..generator.request_generator import RequestGenerator
 from ..simulator.engine import Simulator, compare_algorithms
@@ -143,8 +144,8 @@ class LiveSession:
         self.algorithm = cfg.simulation.algorithm
         self.mode = cfg.simulation.allocation_mode
         self.esp32 = cfg.esp32
-        self.profile = cfg.traffic.profile
-        self.rate = cfg.traffic.arrival_rate_per_min
+        self.profile = cfg.profile
+        self.rate = cfg.rate
         self.generate_traffic = True
         self.speed = 5.0
         self.running = False
@@ -164,9 +165,15 @@ class LiveSession:
             simulation={"algorithm": self.algorithm, "allocation_mode": self.mode},
             traffic={"profile": self.profile, "arrival_rate_per_min": self.rate})
 
+    def _generate(self, cfg: SimConfig, profile: Optional[str] = None, seed: Optional[int] = None,
+                  rate: Optional[float] = None, duration: Optional[float] = None):
+        return RequestGenerator(cfg.contract, profile or self.profile, seed=seed, rate_per_min=rate or self.rate,
+                                duration_sec=duration or cfg.simulation.duration_sec,
+                                lunch_share=cfg.traffic.lunch_lobby_share).generate()
+
     def _new_sim(self) -> Simulator:
         cfg = self._cfg()
-        reqs = RequestGenerator(cfg).generate() if self.generate_traffic else []
+        reqs = self._generate(cfg) if self.generate_traffic else []
         return Simulator(cfg, reqs)
 
     # ----------------------------------------------------------- lifecycle
@@ -218,7 +225,7 @@ class LiveSession:
         old = (self.algorithm, self.mode, self.profile, self.rate, self.generate_traffic, self.esp32)
         if cmd.get("algorithm") in ALGORITHMS:
             self.algorithm = cmd["algorithm"]
-        if cmd.get("mode") in ALLOCATION_MODES:
+        if cmd.get("mode") in ("LOCAL", "ESP32"):
             self.mode = cmd["mode"]
         if cmd.get("profile") in TRAFFIC_PROFILES:
             self.profile = cmd["profile"]
@@ -244,15 +251,14 @@ class LiveSession:
             self.algorithm, self.mode, self.profile, self.rate, self.generate_traffic, self.esp32 = old
             raise ValueError(f"ESP32 bridge: {exc}") from exc
         self.running = False
-        if self.sim.bridge is not None:
-            self.sim.bridge.close()
+        self.sim.close()
         self.sim = new
         self.monitor.reset()
 
-    def call(self, src: int, target: int) -> dict:
+    def call(self, src: int, dst: int) -> dict:
         with self.lock:
-            r = self.sim.inject(src, target)
-            return {"request_id": r.request_id, "time": r.time}
+            r = self.sim.inject(src, dst)
+            return {"request_id": r.request_id, "time": r.time_s}
 
     def compare(self) -> dict:
         """FCFS vs SCAN vs DD on the traffic currently loaded in the live run
@@ -262,7 +268,7 @@ class LiveSession:
             reqs = self.sim.requests
         source = "session"
         if not reqs:
-            reqs = RequestGenerator(cfg).generate()
+            reqs = self._generate(cfg)
             source = "generated"
         if not self._compare_lock.acquire(blocking=False):
             raise ValueError("a comparison is already running")
@@ -298,12 +304,12 @@ class LiveSession:
         rate = min(max(float(rate), self.RACE_RATE[0]), self.RACE_RATE[1])
         frame_dt = min(max(float(frame_dt), 0.25), 2.0)
         if profile == "session":
-            reqs = [r for r in live_reqs if r.time <= duration]
+            reqs = [r for r in live_reqs if r.time_s <= duration]
             if not reqs:
                 raise ValueError("the live run has no calls to race; pick a traffic profile")
         elif profile in TRAFFIC_PROFILES:
-            seed = cfg.simulation.random_seed if seed is None else int(seed)
-            reqs = RequestGenerator(cfg, profile, seed=seed, rate_per_min=rate, duration_sec=duration).generate()
+            seed = cfg.seed if seed is None else int(seed)
+            reqs = self._generate(cfg, profile, seed, rate, duration)
         else:
             raise ValueError(f"unknown profile '{profile}'")
         t0 = time.perf_counter()
@@ -312,9 +318,9 @@ class LiveSession:
                     "elapsed_sec": round(time.perf_counter() - t0, 2)})
         return out
 
-    def unified_csv(self) -> str:
+    def output_csv(self) -> str:
         with self.lock:
-            return self.sim.metrics.unified_csv()
+            return self.sim.metrics.output_csv()
 
     def state(self) -> dict:
         with self.lock:
@@ -357,9 +363,9 @@ def make_handler(session: LiveSession):
                 self._send((STATIC_DIR / "index.html").read_bytes(), "text/html; charset=utf-8")
             elif path == "/api/state":
                 self._json(session.state())
-            elif path == "/api/export/unified.csv":
-                self._send(session.unified_csv().encode("utf-8"), "text/csv; charset=utf-8",
-                           extra={"Content-Disposition": 'attachment; filename="unified_simulation_output.csv"'})
+            elif path in ("/api/export/output.csv", "/api/export/unified.csv"):
+                self._send(session.output_csv().encode("utf-8"), "text/csv; charset=utf-8",
+                           extra={"Content-Disposition": 'attachment; filename="output.csv"'})
             elif path == "/api/compare":
                 self._json(session.last_compare or {"error": "no comparison run yet"},
                            200 if session.last_compare else 404)
@@ -382,12 +388,12 @@ def make_handler(session: LiveSession):
                 if self.path == "/api/control":
                     self._json(session.control(body))
                 elif self.path == "/api/call":
-                    self._json(session.call(int(body["src"]), int(body["target"])))
+                    self._json(session.call(int(body["src"]), int(body.get("dst", body.get("target")))))
                 elif self.path == "/api/compare":
                     self._json(session.compare())
                 else:
                     self._json({"error": "not found"}, 404)
-            except (ValueError, KeyError, TypeError) as exc:
+            except (ValueError, KeyError, TypeError) as exc:  # ContractError is a ValueError
                 self._json({"error": str(exc)}, 400)
 
         def log_message(self, *args) -> None:
@@ -415,7 +421,7 @@ def main(argv: Optional[list[str]] = None) -> None:
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--open", action="store_true", help="open the browser")
     ap.add_argument("--autostart", action="store_true")
-    ap.add_argument("--mode", choices=ALLOCATION_MODES, help="LOCAL or ESP32 (hardware-in-the-loop)")
+    ap.add_argument("--mode", choices=("LOCAL", "ESP32"), help="LOCAL or ESP32 (hardware-in-the-loop)")
     ap.add_argument("--transport", choices=TRANSPORTS)
     ap.add_argument("--esp32-host")
     ap.add_argument("--esp32-port", type=int)

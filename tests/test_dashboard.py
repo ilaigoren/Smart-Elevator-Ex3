@@ -6,6 +6,7 @@ import urllib.request
 
 import pytest
 
+from src.core.contract import check_output_consistency, parse_output_csv
 from src.gui.dashboard import serve
 
 
@@ -45,16 +46,17 @@ def test_controls_and_manual_call(dashboard):
     url, session = dashboard
     s = post(url + "/api/control", {"action": "reset", "algorithm": "SCAN", "traffic": False})
     assert s["algorithm"] == "SCAN" and s["session"]["traffic"] is False
-    r = post(url + "/api/call", {"src": 0, "target": 6})
-    assert r["request_id"] == 0
+    r = post(url + "/api/call", {"src": 0, "dst": 6})
+    assert r["request_id"] == "M1"
+    assert post(url + "/api/call", {"src": 0, "target": 5})["request_id"] == "M2"   # legacy key
     post(url + "/api/control", {"action": "start", "speed": 100})
     deadline = time.time() + 10
     while time.time() < deadline:
         s = json.loads(get(url + "/api/state")[1])
-        if s["metrics"]["completed"] == 1:
+        if s["metrics"]["completed"] == 2:
             break
         time.sleep(0.1)
-    assert s["metrics"]["completed"] == 1
+    assert s["metrics"]["completed"] == 2
     assert any(e["action"] == "DROPOFF" for e in s["events"])
 
 
@@ -91,19 +93,36 @@ def test_compare_endpoint_uses_loaded_traffic(dashboard):
     assert json.loads(get(url + "/api/compare")[1])["requests"] == n
 
 
-def test_unified_csv_download(dashboard):
+def test_output_csv_download(dashboard):
     url, session = dashboard
     post(url + "/api/control", {"action": "reset", "traffic": False})
-    post(url + "/api/call", {"src": 0, "target": 4})
+    post(url + "/api/call", {"src": 0, "dst": 4})
     for _ in range(30):
         post(url + "/api/control", {"action": "step"})
-    with urllib.request.urlopen(url + "/api/export/unified.csv", timeout=5) as r:
+    with urllib.request.urlopen(url + "/api/export/output.csv", timeout=5) as r:
         assert "attachment" in r.headers["Content-Disposition"]
         text = r.read().decode()
-    lines = text.strip().splitlines()
-    assert lines[0].startswith("event_type,time,src,target,elevator_id,timestamp,floor,action")
-    assert lines[1].startswith("REQUEST,0.000,0,4,")
-    assert any(l.startswith("STOP,") and ",DROPOFF," in l for l in lines)
+    rows = parse_output_csv(text)
+    assert text.splitlines()[0] == "request_id,time_s,src,dst,elevator_id,event,floor"
+    assert [r["event"] for r in rows] == ["ASSIGN", "PICKUP", "DROPOFF"]
+    check_output_consistency(rows)
+
+
+def test_dashboard_on_example_config(example_cfg):
+    srv, session = serve(example_cfg, port=0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_address[1]}"
+    try:
+        s = json.loads(get(url + "/api/state")[1])
+        assert s["floors"] == [-2, 20] and s["lobby"] == 0 and -1 in s["building_floors"]
+        assert [e["name"] for e in s["elevators"]] == ["E1", "E2"]
+        assert s["elevators"][1]["pos"] == 10 and 5 not in s["elevators"][1]["floors"]
+        assert post(url + "/api/call", {"src": -2, "dst": 15})["request_id"].startswith("M")
+        with pytest.raises(urllib.error.HTTPError):
+            post(url + "/api/call", {"src": 0, "dst": 21})               # rule 6
+    finally:
+        session.stop()
+        srv.shutdown()
 
 
 def test_esp32_mode_reports_link_status_and_rtt(cfg):
@@ -115,7 +134,7 @@ def test_esp32_mode_reports_link_status_and_rtt(cfg):
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{srv.server_address[1]}"
     try:
-        post(url + "/api/call", {"src": 0, "target": 5})
+        post(url + "/api/call", {"src": 0, "dst": 5})
         post(url + "/api/control", {"action": "step"})
         deadline = time.time() + 10
         while time.time() < deadline:
@@ -185,7 +204,7 @@ def test_race_defaults_to_live_profile_and_validates(dashboard):
     post(url + "/api/control", {"action": "reset", "traffic": False})
     with pytest.raises(urllib.error.HTTPError):                   # manual mode, no calls yet
         get(url + "/api/race?profile=session")
-    post(url + "/api/call", {"src": 0, "target": 7})
+    post(url + "/api/call", {"src": 0, "dst": 7})
     r = json.loads(get(url + "/api/race?profile=session&duration=60")[1])
     assert r["requests"] == 1 and r["profile"] == "session"
 
@@ -193,4 +212,4 @@ def test_race_defaults_to_live_profile_and_validates(dashboard):
 def test_index_has_3d_race_view(dashboard):
     body = get(dashboard[0] + "/")[1].decode()
     assert 'id="raceView"' in body and "three@0.128.0" in body and "ELEVATOR RACE" in body
-    assert 'id="cv"' in body and 'id="tele"' in body and "/api/export/unified.csv" in body
+    assert 'id="cv"' in body and 'id="tele"' in body and "/api/export/output.csv" in body
