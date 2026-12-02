@@ -815,13 +815,7 @@ function initThree() {
   sun.shadow.bias = -0.0003; sun.shadow.normalBias = 0.03;
   scene.add(sun, sun.target);
   const rim = new THREE.DirectionalLight(0x9cc0ff, 0.45); rim.position.set(-30, 20, -40); scene.add(rim);
-  // studio floor: matte ground, faint grid, warm light pool under the towers
-  const ground = new THREE.Mesh(new THREE.CircleGeometry(110, 96),
-    new THREE.MeshStandardMaterial({ color: lin(0x0c1117), roughness: 0.92, metalness: 0.05, envMapIntensity: 0.25 }));
-  ground.rotation.x = -Math.PI / 2; ground.position.y = -0.14; ground.receiveShadow = true; scene.add(ground);
-  const grid = new THREE.GridHelper(160, 80, 0x2a3440, 0x161d26);
-  grid.material.transparent = true; grid.material.opacity = 0.35; grid.material.depthWrite = false;
-  grid.position.y = -0.135; scene.add(grid);
+  // warm light pool under the towers (the ground + grid are built per race in buildWorld, at floor 0)
   pool = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), glowMat(lin(0xffd9a8), "radial", 0.06));
   pool.rotation.x = -Math.PI / 2; pool.position.y = -0.13; scene.add(pool);
   new ResizeObserver(resize).observe($("rStage"));
@@ -852,6 +846,57 @@ function capsuleGeo(r, h, seg = 14) {             // r128 has no CapsuleGeometry
   for (let i = 0; i <= 6; i++) { const a = -Math.PI / 2 + (i / 6) * (Math.PI / 2); pts.push(new THREE.Vector2(Math.cos(a) * r, r + Math.sin(a) * r)); }
   for (let i = 0; i <= 6; i++) { const a = (i / 6) * (Math.PI / 2); pts.push(new THREE.Vector2(Math.cos(a) * r, r + h + Math.sin(a) * r)); }
   return new THREE.LatheGeometry(pts, seg);
+}
+// Studio ground at street level (floor 0), so basement floors (< 0) sit visibly underground.
+// The ground has rectangular cutouts around each tower's footprint (and the grid skips them), and
+// when there is a basement it is semi-transparent, so cars and passengers below grade stay visible.
+function buildGround(lo, hi, total, bW, depth) {
+  const basement = lo < 0;
+  const y0 = basement ? floorToY(Math.min(0, hi + 1)) - 0.04 : -0.14;   // just under the floor-0 slab
+  const pad = 0.12, zc = G.landing / 2, hd = (depth + G.landing + 0.5) / 2 + pad, hw = (bW + 0.7) / 2 + pad;
+  const rects = race.algorithms.map((_, i) => {
+    const cx = -total / 2 + i * (bW + G.spacing) + bW / 2;
+    return { x0: cx - hw, x1: cx + hw, z0: zc - hd, z1: zc + hd };
+  });
+  // ground disc with holes (shape lives in XY; rotating -90deg about X maps shape y -> world -z)
+  const shape = new THREE.Shape(); shape.absarc(0, 0, 110, 0, Math.PI * 2, false);
+  for (const r of rects) {
+    const h = new THREE.Path();
+    h.moveTo(r.x0, -r.z0); h.lineTo(r.x0, -r.z1); h.lineTo(r.x1, -r.z1); h.lineTo(r.x1, -r.z0); h.lineTo(r.x0, -r.z0);
+    shape.holes.push(h);
+  }
+  const ground = new THREE.Mesh(new THREE.ShapeGeometry(shape, 64),
+    new THREE.MeshStandardMaterial({ color: lin(0x0c1117), roughness: 0.92, metalness: 0.05, envMapIntensity: 0.25,
+      transparent: basement, opacity: basement ? 0.5 : 1, depthWrite: !basement, side: THREE.DoubleSide }));
+  ground.rotation.x = -Math.PI / 2; ground.position.y = y0; ground.receiveShadow = true; world.add(ground);
+  // wireframe grid (2-unit cells over 160 units, like the old GridHelper) with the footprints cut out
+  const pts = [], E = 80, step = 2;
+  const emit = (fixed, alongX) => {          // one grid line, split around every footprint it crosses
+    let cuts = rects.filter(r => alongX ? fixed > r.z0 && fixed < r.z1 : fixed > r.x0 && fixed < r.x1)
+      .map(r => alongX ? [r.x0, r.x1] : [r.z0, r.z1]).sort((a, b) => a[0] - b[0]);
+    let s = -E;
+    for (const [a, b] of [...cuts, [E, E]]) {
+      if (a > s) alongX ? pts.push(s, 0, fixed, a, 0, fixed) : pts.push(fixed, 0, s, fixed, 0, a);
+      s = Math.max(s, b);
+    }
+  };
+  for (let v = -E; v <= E; v += step) { emit(v, true); emit(v, false); }
+  const gg = new THREE.BufferGeometry(); gg.setAttribute("position", new THREE.Float32BufferAttribute(pts, 3));
+  const grid = new THREE.LineSegments(gg, new THREE.LineBasicMaterial({ color: 0x1e2731, transparent: true,
+    opacity: basement ? 0.55 : 0.35, depthWrite: false }));
+  grid.position.y = y0 + 0.005; world.add(grid);
+  // thin metal collar marking where each tower meets street level
+  if (basement) {
+    const collar = new THREE.MeshStandardMaterial({ color: lin(0x3a434e), metalness: 0.8, roughness: 0.4 });
+    for (const r of rects) {
+      const w = r.x1 - r.x0, d = r.z1 - r.z0, cx = (r.x0 + r.x1) / 2, cz = (r.z0 + r.z1) / 2;
+      for (const sz of [-1, 1]) { const m = new THREE.Mesh(new THREE.BoxGeometry(w + 0.08, 0.05, 0.08), collar);
+        m.position.set(cx, y0, cz + sz * d / 2); world.add(m); }
+      for (const sx of [-1, 1]) { const m = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.05, d), collar);
+        m.position.set(cx + sx * w / 2, y0, cz); world.add(m); }
+    }
+  }
+  pool.position.y = y0 + 0.01;
 }
 function buildWorld() {
   disposeWorld();
@@ -984,6 +1029,7 @@ function buildWorld() {
     B.push(b);
   });
   world.userData = { H, total, bW, depth };
+  buildGround(lo, hi, total, bW, depth);
   // light rig sized to the world
   const R = Math.max(total, H) * 0.8 + 6;
   sun.position.set(total * 0.35 + 10, H * 1.8 + 10, H * 1.2 + 18); sun.target.position.set(0, H * 0.4, 0);
