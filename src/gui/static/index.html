@@ -143,6 +143,28 @@
   .playbar input[type=range] { flex: 1 1 140px; }
   #rTime { font: 11px var(--mono); color: var(--muted); min-width: 92px; text-align: right; }
   #rMsg { position: absolute; left: 50%; top: 45%; transform: translate(-50%, -50%); font-size: 14px; color: var(--muted); }
+  #rCam button.sel { border-color: var(--accent); color: var(--accent); }
+  .lane { transition: background .4s, box-shadow .4s; border-radius: 4px; }
+  .lane.win { background: linear-gradient(90deg, var(--win-bg, rgba(46,204,113,.12)), transparent 70%);
+    box-shadow: inset 3px 0 0 var(--win, var(--good)); padding-left: 8px; }
+  /* winner banner: pops in the moment the first algorithm has delivered every passenger */
+  #rWin { right: 14px; top: 14px; width: min(470px, calc(100% - 28px)); padding: 12px 14px;
+    border-color: var(--win); box-shadow: 0 0 0 1px var(--win), 0 0 34px -6px var(--win);
+    animation: winPop .55s cubic-bezier(.2, 1.4, .4, 1) both; }
+  #rWin[hidden] { display: none; }
+  @keyframes winPop { from { opacity: 0; transform: translateY(-12px) scale(.95); } to { opacity: 1; transform: none; } }
+  #rWin .w-top { display: flex; gap: 12px; align-items: center; }
+  #rWin .w-cup { font-size: 28px; line-height: 1; filter: drop-shadow(0 0 10px var(--win)); }
+  #rWin .w-title { font-weight: 700; font-size: 13px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  #rWin .w-sub { color: var(--muted); font-size: 12px; margin-top: 3px; }
+  #rWin .w-sub b { color: var(--text); font-family: var(--mono); }
+  #rWin .tag { font: 700 11px var(--mono); padding: 2px 6px; border-radius: 4px; color: #0b0f14; }
+  #rWin .w-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 9px; font: 11px var(--mono); }
+  #rWin .w-k { color: var(--muted); flex-basis: 100%; letter-spacing: .3px; }
+  .chip { padding: 2px 8px; border-radius: 999px; background: var(--panel2); border: 1px solid var(--line); color: var(--text); }
+  .chip.gain { color: var(--good); border-color: rgba(63,185,80,.45); }
+  .chip.loss { color: var(--bad); border-color: rgba(248,81,73,.45); }
+  @media (prefers-reduced-motion: reduce) { #rWin { animation: none; } }
 </style>
 </head>
 <body>
@@ -259,11 +281,12 @@
       <label>Destination</label><span id="rLo" class="rl">1F</span><span class="ramp"></span><span id="rHi" class="rl">20F</span>
     </span>
     <span id="rCam"><label>Camera</label>
-      <button data-cam="front">Front</button><button data-cam="iso">Isometric</button><button data-cam="top">Top</button></span>
+      <button data-cam="front" class="sel">Front</button><button data-cam="iso">Isometric</button><button data-cam="top">Top-Down</button></span>
   </div>
   <div id="rStage">
   <div id="r3"></div>
   <div id="rMsg"></div>
+  <div class="r-panel" id="rWin" hidden role="status" aria-live="polite"></div>
   <div class="r-panel" id="hud">
     <div class="h-top"><span class="h-title">ELEVATOR RACE</span><span class="sub" id="rInfo" style="color:var(--muted);font-size:11px"></span>
       <span class="h-clock" id="rClock">0.0 s</span></div>
@@ -649,15 +672,19 @@ if (location.hash === "#compare") runCompare();     // deep link: open the algor
    3D ELEVATOR RACE - FCFS vs SCAN vs DD replayed from /api/race frames
    ====================================================================== */
 (() => {
-const RACE_ACCENT = { FCFS: "#ff6b5b", SCAN: "#4c8dff", DD: "#2ecc71" };
+const RACE_ACCENT = { FCFS: "#ff6b5b", SCAN: "#4f7bff", DD: "#2ecc71" };   // coral · royal blue · emerald
 const DEST_RAMP = ["#414487", "#2a788e", "#22a884", "#7ad151", "#fde725"];   // viridis (truncated)
 const G = { floorH: 1.25, carW: 1.1, carD: 1.15, gap: 0.42, landing: 2.6, spacing: 4.2 };
-const WAIT_MAX = 260, PER_SLOT = 9;               // waiting avatars per building / per (floor, car)
+const CAB_H = G.floorH * 0.86, PLATE = 0.06;      // cabin glass height, floor/ceiling plate thickness
+const WAIT_MAX = 260, PER_SLOT = 9, WALK_MAX = 64; // avatars per tower: waiting / per (floor, car) / walking
+const D_BOARD = 1.6, D_ALIGHT = 2.4;              // walk durations in *simulated* seconds (scrub-safe)
+const HEAD_Y = 0.365;                              // head centre above an avatar's feet
 const has3D = typeof THREE !== "undefined" && THREE.OrbitControls;
+const REDUCED = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 let view = "race";                                 // "race" | "eng"
 let race = null, T = 0, playing = false, speed = 5, lastTs = null, raceLoading = false;
-let renderer, scene, camera, controls, world, B = [];
+let renderer, scene, camera, controls, world, sun, pool, B = [];
 
 // ------------------------------------------------------------ view toggle
 function setView(v) {
@@ -676,10 +703,13 @@ $("btnCompare").onclick = () => { setView("eng"); origCompare(); };
 
 // ------------------------------------------------------------ helpers
 const lbl = (f) => `${f - race.floors[0] + 1}F`;
+const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+const easeIO = (t) => (t = clamp01(t), t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);   // cubic ease-in-out
+const lin = (c) => new THREE.Color(c).convertSRGBToLinear();     // sRGB hex -> linear (renderer outputs sRGB)
 function destColor(target) {
   const [lo, hi] = race.floors, t = hi > lo ? (target - lo) / (hi - lo) : 0;
   const x = t * (DEST_RAMP.length - 1), i = Math.min(DEST_RAMP.length - 2, Math.floor(x));
-  return new THREE.Color(DEST_RAMP[i]).lerp(new THREE.Color(DEST_RAMP[i + 1]), x - i);
+  return new THREE.Color(DEST_RAMP[i]).lerp(new THREE.Color(DEST_RAMP[i + 1]), x - i).convertSRGBToLinear();
 }
 const texCache = new Map();
 function textMat(text, { color = "#e6edf3", bg = null, size = 48, weight = 600 } = {}) {
@@ -693,8 +723,8 @@ function textMat(text, { color = "#e6edf3", bg = null, size = 48, weight = 600 }
     g.font = `${weight} ${size}px system-ui, Segoe UI, sans-serif`;
     if (bg) { g.fillStyle = bg; g.beginPath(); g.roundRect ? g.roundRect(0, 0, w, h, h * 0.3) : g.rect(0, 0, w, h); g.fill(); }
     g.fillStyle = color; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(text, w / 2, h / 2 + 1);
-    const tex = new THREE.CanvasTexture(c); tex.anisotropy = 4;
-    mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false });
+    const tex = new THREE.CanvasTexture(c); tex.anisotropy = 4; tex.encoding = THREE.sRGBEncoding;
+    mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, toneMapped: false });
     mat.userData.aspect = w / h;
     texCache.set(key, mat);
   }
@@ -707,25 +737,77 @@ function textSprite(text, opts = {}) {
   return s;
 }
 function setSprite(s, mat, scale) { s.material = mat; s.scale.set(scale * mat.userData.aspect, scale, 1); }
+// soft alpha masks for LED glow, landing plates and the winner halo
+const gradCache = new Map();
+function gradTex(kind) {
+  if (gradCache.has(kind)) return gradCache.get(kind);
+  const c = document.createElement("canvas"); c.width = c.height = 128;
+  const g = c.getContext("2d");
+  const grd = kind === "radial" ? g.createRadialGradient(64, 64, 0, 64, 64, 64)
+    : kind === "bandX" ? g.createLinearGradient(0, 0, 128, 0) : g.createLinearGradient(0, 0, 0, 128);
+  if (kind === "radial") { grd.addColorStop(0, "rgba(255,255,255,1)"); grd.addColorStop(0.45, "rgba(255,255,255,.35)"); grd.addColorStop(1, "rgba(255,255,255,0)"); }
+  else { grd.addColorStop(0, "rgba(255,255,255,0)"); grd.addColorStop(0.5, "rgba(255,255,255,1)"); grd.addColorStop(1, "rgba(255,255,255,0)"); }
+  g.fillStyle = grd; g.fillRect(0, 0, 128, 128);
+  const tex = new THREE.CanvasTexture(c);
+  gradCache.set(kind, tex);
+  return tex;
+}
+const glowMat = (color, kind, opacity) => new THREE.MeshBasicMaterial({ map: gradTex(kind), color, transparent: true, opacity,
+  blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
 
 // ------------------------------------------------------------ three.js setup
+// tiny "photo studio" rendered once into a PMREM env map: soft boxes give glass and metal real reflections
+function studioEnv() {
+  const pm = new THREE.PMREMGenerator(renderer), es = new THREE.Scene();
+  es.add(new THREE.Mesh(new THREE.BoxGeometry(60, 30, 60), new THREE.MeshBasicMaterial({ color: 0x0b0e12, side: THREE.BackSide })));
+  const panel = (w, h, hex, k, pos) => {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(hex).multiplyScalar(k), side: THREE.DoubleSide }));
+    m.position.set(...pos); m.lookAt(0, 0, 0); es.add(m);
+  };
+  panel(30, 6, 0xffffff, 1.6, [0, 14, 0]);        // overhead soft box
+  panel(8, 16, 0xffd6a5, 2.4, [-28, 4, 8]);       // warm key
+  panel(8, 16, 0xa9c8ff, 1.6, [28, 4, -6]);       // cool fill
+  panel(40, 3, 0xffffff, 1.2, [0, 2, -28]);       // back strip
+  const tex = pm.fromScene(es, 0.035).texture;
+  pm.dispose();
+  es.traverse(o => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
+  return tex;
+}
 function initThree() {
   if (renderer || !has3D) return;
-  renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
   renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+  renderer.outputEncoding = THREE.sRGBEncoding;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.05;
+  renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.localClippingEnabled = true;            // sliding doors disappear into the cabin pockets
   $("r3").appendChild(renderer.domElement);
   scene = new THREE.Scene();
-  scene.fog = new THREE.Fog(0x090c10, 70, 140);
+  scene.fog = new THREE.Fog(0x090c10, 80, 175);
+  scene.environment = studioEnv();
   camera = new THREE.PerspectiveCamera(38, 1, 0.1, 400);
   controls = new THREE.OrbitControls(camera, renderer.domElement);
-  controls.enableDamping = true; controls.dampingFactor = 0.08;
+  controls.enableDamping = true; controls.dampingFactor = 0.06;
+  controls.rotateSpeed = 0.7; controls.zoomSpeed = 0.8; controls.panSpeed = 0.7; controls.screenSpacePanning = true;
   controls.maxPolarAngle = Math.PI * 0.495; controls.minDistance = 6; controls.maxDistance = 140;
-  scene.add(new THREE.HemisphereLight(0xcfe3ff, 0x0b0f14, 0.85));
-  const sun = new THREE.DirectionalLight(0xffffff, 0.75); sun.position.set(18, 40, 30); scene.add(sun);
-  const ground = new THREE.Mesh(new THREE.CircleGeometry(80, 64),
-    new THREE.MeshStandardMaterial({ color: 0x0d1218, roughness: 1 }));
-  ground.rotation.x = -Math.PI / 2; ground.position.y = -0.02; scene.add(ground);
-  const grid = new THREE.GridHelper(120, 60, 0x1d2630, 0x141b23); grid.position.y = -0.01; scene.add(grid);
+  controls.addEventListener("start", () => { camTween = null; markCam(null); });
+  // warm studio lighting: hemisphere fill + shadow-casting key + cool rim
+  scene.add(new THREE.HemisphereLight(0xfff1dd, 0x1a1410, 0.55));
+  sun = new THREE.DirectionalLight(0xffe2c0, 1.3);
+  sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.bias = -0.0003; sun.shadow.normalBias = 0.03;
+  scene.add(sun, sun.target);
+  const rim = new THREE.DirectionalLight(0x9cc0ff, 0.45); rim.position.set(-30, 20, -40); scene.add(rim);
+  // studio floor: matte ground, faint grid, warm light pool under the towers
+  const ground = new THREE.Mesh(new THREE.CircleGeometry(110, 96),
+    new THREE.MeshStandardMaterial({ color: lin(0x0c1117), roughness: 0.92, metalness: 0.05, envMapIntensity: 0.25 }));
+  ground.rotation.x = -Math.PI / 2; ground.position.y = -0.14; ground.receiveShadow = true; scene.add(ground);
+  const grid = new THREE.GridHelper(160, 80, 0x2a3440, 0x161d26);
+  grid.material.transparent = true; grid.material.opacity = 0.35; grid.material.depthWrite = false;
+  grid.position.y = -0.135; scene.add(grid);
+  pool = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), glowMat(lin(0xffd9a8), "radial", 0.06));
+  pool.rotation.x = -Math.PI / 2; pool.position.y = -0.13; scene.add(pool);
   new ResizeObserver(resize).observe($("rStage"));
   requestAnimationFrame(tick);
 }
@@ -741,169 +823,377 @@ function resize() {
 }
 function disposeWorld() {
   if (!world) return;
-  world.traverse(o => { if (o.geometry) o.geometry.dispose(); if (o.material && !o.isSprite) o.material.dispose(); });
+  world.traverse(o => {
+    if (o.geometry) o.geometry.dispose();
+    if (o.material && !o.isSprite) [].concat(o.material).forEach(m => m.dispose());
+  });
   scene.remove(world); world = null; B = [];
 }
 
 // ------------------------------------------------------------ build scene
+function capsuleGeo(r, h, seg = 14) {             // r128 has no CapsuleGeometry: lathe a capsule profile
+  const pts = [];
+  for (let i = 0; i <= 6; i++) { const a = -Math.PI / 2 + (i / 6) * (Math.PI / 2); pts.push(new THREE.Vector2(Math.cos(a) * r, r + Math.sin(a) * r)); }
+  for (let i = 0; i <= 6; i++) { const a = (i / 6) * (Math.PI / 2); pts.push(new THREE.Vector2(Math.cos(a) * r, r + h + Math.sin(a) * r)); }
+  return new THREE.LatheGeometry(pts, seg);
+}
 function buildWorld() {
   disposeWorld();
   world = new THREE.Group(); scene.add(world);
   const [lo, hi] = race.floors, nF = hi - lo + 1, nC = race.cars;
   const pitch = G.carW + G.gap, bW = nC * pitch + G.gap, H = nF * G.floorH, depth = G.carD + 0.5;
   const total = race.algorithms.length * bW + (race.algorithms.length - 1) * G.spacing;
-  const bodyGeo = new THREE.CylinderGeometry(0.075, 0.09, 0.26, 10), headGeo = new THREE.SphereGeometry(0.07, 12, 10);
+  const white = new THREE.Color(1, 1, 1);
+  // shared geometry and materials
+  const metal = new THREE.MeshStandardMaterial({ color: lin(0xa3adb8), metalness: 0.92, roughness: 0.26, envMapIntensity: 1.1 });
+  const darkMetal = new THREE.MeshStandardMaterial({ color: lin(0x2a313a), metalness: 0.85, roughness: 0.38 });
+  const hidden = new THREE.MeshBasicMaterial({ visible: false });
+  const bodyGeo = capsuleGeo(0.075, 0.13), headGeo = new THREE.SphereGeometry(0.068, 16, 12);
+  const headMat = new THREE.MeshStandardMaterial({ color: lin(0xeef2f6), roughness: 0.35, metalness: 0.02 });
+  const box = (w, h, d, mat, x, y, z, parent, shadow = true) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    m.position.set(x, y, z); m.castShadow = shadow; m.receiveShadow = true; parent.add(m); return m;
+  };
+  const plinthFront = G.landing / 2 + (depth + G.landing + 0.5) / 2;
+
   race.algorithms.forEach((algo, i) => {
-    const accent = new THREE.Color(RACE_ACCENT[algo] || "#cccccc");
+    const hex = RACE_ACCENT[algo] || "#cccccc", accent = lin(hex);
     const g = new THREE.Group(); g.position.x = -total / 2 + i * (bW + G.spacing) + bW / 2; world.add(g);
     const b = { algo, g, cars: [], accent };
-    // glass shell + edges
-    const shellGeo = new THREE.BoxGeometry(bW, H, depth);
-    const shell = new THREE.Mesh(shellGeo, new THREE.MeshPhysicalMaterial({ color: accent, transparent: true, opacity: 0.07,
-      roughness: 0.1, metalness: 0.1, depthWrite: false, side: THREE.DoubleSide }));
+    // reflective glass shell on a brushed-metal frame
+    const shell = new THREE.Mesh(new THREE.BoxGeometry(bW, H, depth), new THREE.MeshPhysicalMaterial({
+      color: accent.clone().lerp(white, 0.5), metalness: 0, roughness: 0.05, clearcoat: 0.6, clearcoatRoughness: 0.08,
+      transparent: true, opacity: 0.045, depthWrite: false, side: THREE.DoubleSide, envMapIntensity: 0.7 }));
     shell.position.y = H / 2; g.add(shell);
-    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(shellGeo), new THREE.LineBasicMaterial({ color: accent, transparent: true, opacity: 0.85 }));
-    edges.position.y = H / 2; g.add(edges);
-    // floor slabs (building + landing in front) and labels
-    const slabGeo = new THREE.BoxGeometry(bW + 0.3, 0.06, depth + G.landing);
-    const slabs = new THREE.InstancedMesh(slabGeo, new THREE.MeshStandardMaterial({ color: accent.clone().multiplyScalar(0.45),
-      transparent: true, opacity: 0.28, roughness: 0.6, depthWrite: false }), nF);
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) box(0.07, H, 0.07, metal, sx * bW / 2, H / 2, sz * depth / 2, g);
+    for (const sz of [-1, 1]) box(bW + 0.07, 0.08, 0.07, metal, 0, H, sz * depth / 2, g);
+    for (const sx of [-1, 1]) box(0.07, 0.08, depth, metal, sx * bW / 2, H, 0, g);
+    box(bW + 0.7, 0.14, depth + G.landing + 0.5, darkMetal, 0, -0.07, G.landing / 2, g, false);    // plinth
+    // floor slabs (building + landing in front)
+    const slabs = new THREE.InstancedMesh(new THREE.BoxGeometry(bW + 0.3, 0.06, depth + G.landing),
+      new THREE.MeshStandardMaterial({ color: lin(0x10151c).lerp(accent, 0.1), metalness: 0.3, roughness: 0.55,
+        transparent: true, opacity: 0.4, depthWrite: false, envMapIntensity: 0.3 }), nF);
     const m = new THREE.Matrix4();
+    for (let f = 0; f < nF; f++) { m.makeTranslation(0, f * G.floorH, G.landing / 2); slabs.setMatrixAt(f, m); }
+    slabs.receiveShadow = true; slabs.frustumCulled = false; g.add(slabs);
+    // floor badges: normal + glowing "car stopped here" variant
+    b.flLbl = []; b.lblLo = []; b.lblHi = []; b.lblOn = [];
     for (let f = 0; f < nF; f++) {
-      m.makeTranslation(0, f * G.floorH, G.landing / 2); slabs.setMatrixAt(f, m);
-      const s = textSprite(`${f + 1}F`, { color: f === race.lobby - lo ? "#f2b84b" : "#8b98a5", size: 40, scale: 0.42 });
-      s.position.set(-bW / 2 - 0.55, f * G.floorH + 0.35, depth / 2 + 0.2); g.add(s);
+      b.lblLo.push(textMat(`${f + 1}F`, { color: f === race.lobby - lo ? "#f2b84b" : "#8b98a5", size: 40 }));
+      b.lblHi.push(textMat(`${f + 1}F`, { color: "#0b0f14", bg: hex, size: 40, weight: 800 }));
+      const s = new THREE.Sprite(b.lblLo[f]); setSprite(s, b.lblLo[f], 0.42);
+      s.position.set(-bW / 2 - 0.6, f * G.floorH + 0.35, depth / 2 + 0.2); g.add(s);
+      b.flLbl.push(s); b.lblOn.push(false);
     }
-    g.add(slabs);
-    // title + car letters
-    const t1 = textSprite(race.labels[algo].toUpperCase(), { color: RACE_ACCENT[algo], size: 56, weight: 800, scale: 0.75 });
+    // accent LED strips (crisp core + additive glow)
+    b.ledMat = new THREE.MeshBasicMaterial({ color: accent.clone().lerp(white, 0.15), toneMapped: false });
+    b.glow = [glowMat(accent, "bandX", 0.32), glowMat(accent, "bandY", 0.32)];
+    const led = (len, horiz, x, y, z) => {
+      const core = new THREE.Mesh(new THREE.BoxGeometry(horiz ? len : 0.035, horiz ? 0.035 : len, 0.035), b.ledMat);
+      core.position.set(x, y, z); g.add(core);
+      const halo = new THREE.Mesh(new THREE.PlaneGeometry(horiz ? len + 0.4 : 0.55, horiz ? 0.55 : len + 0.4), b.glow[horiz ? 1 : 0]);
+      halo.position.set(x, y, z + 0.01); g.add(halo);
+    };
+    for (const sx of [-1, 1]) led(H, false, sx * (bW / 2 + 0.06), H / 2, depth / 2 + 0.06);
+    led(bW + 0.12, true, 0, H + 0.1, depth / 2 + 0.06);
+    led(bW + 0.6, true, 0, -0.07, plinthFront + 0.03);
+    // winner halo + trophy (hidden until the race has a winner)
+    b.halo = new THREE.Mesh(new THREE.PlaneGeometry(bW + 5, H + 5), glowMat(accent, "radial", 0));
+    b.halo.position.set(0, H / 2, -depth / 2 - 0.5); b.halo.visible = false; g.add(b.halo);
+    b.crown = textSprite("🏆 WINNER", { color: "#0b0f14", bg: hex, size: 52, weight: 800, scale: 0.62 });
+    b.crown.position.set(0, H + 2.6, 0); b.crown.visible = false; g.add(b.crown);
+    // titles + car letters
+    const t1 = textSprite(race.labels[algo].toUpperCase(), { color: hex, size: 56, weight: 800, scale: 0.75 });
     t1.position.set(0, H + 1.7, 0); g.add(t1);
     const t2 = textSprite(`(${algo})`, { color: "#c9d1d9", size: 44, scale: 0.55 }); t2.position.set(0, H + 1.0, 0); g.add(t2);
-    // shafts, cars, doors
+    // shafts: guide rails, cable, landing glow plate and the car itself
+    const glass = new THREE.MeshPhysicalMaterial({ color: lin(0xdff1ff), metalness: 0.1, roughness: 0.04, clearcoat: 1,
+      transparent: true, opacity: 0.18, depthWrite: false, envMapIntensity: 1.5, side: THREE.DoubleSide });
+    const ceilMat = new THREE.MeshBasicMaterial({ color: accent.clone().lerp(white, 0.65), toneMapped: false, side: THREE.DoubleSide });
     for (let c = 0; c < nC; c++) {
       const x = -bW / 2 + G.gap + c * pitch + G.carW / 2;
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(G.carW + 0.08, H, 0.02),
-        new THREE.MeshBasicMaterial({ color: accent, transparent: true, opacity: 0.05, depthWrite: false }));
-      rail.position.set(x, H / 2, -G.carD / 2 - 0.02); g.add(rail);
-      const L = textSprite(carName(c), { color: "#e6edf3", size: 40, scale: 0.38 }); L.position.set(x, H + 0.35, 0); g.add(L);
+      for (const sx of [-1, 1]) box(0.04, H, 0.04, darkMetal, x + sx * G.carW * 0.38, H / 2, -G.carD / 2 - 0.06, g);
+      const L = textSprite(carName(c), { color: "#e6edf3", size: 40, scale: 0.38 }); L.position.set(x, H + 0.4, 0); g.add(L);
+      const cable = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 1, 6), darkMetal);
+      cable.position.x = x; g.add(cable);
+      const plate = new THREE.Mesh(new THREE.PlaneGeometry(G.carW * 1.1, 1.0), glowMat(accent, "radial", 0));
+      plate.rotation.x = -Math.PI / 2; plate.position.set(x, 0, depth / 2 + 0.55); plate.visible = false; g.add(plate);
+
       const car = new THREE.Group(); car.position.x = x; g.add(car);
-      const cabH = G.floorH * 0.86;
-      const boxGeo = new THREE.BoxGeometry(G.carW, cabH, G.carD);
-      const box = new THREE.Mesh(boxGeo, new THREE.MeshPhysicalMaterial({ color: 0xdfefff, transparent: true, opacity: 0.16,
-        roughness: 0.05, metalness: 0.2, depthWrite: false }));
-      box.position.y = cabH / 2 + 0.04; car.add(box);
-      const cEdge = new THREE.LineSegments(new THREE.EdgesGeometry(boxGeo), new THREE.LineBasicMaterial({ color: accent }));
-      cEdge.position.copy(box.position); car.add(cEdge);
-      const doorMat = new THREE.MeshStandardMaterial({ color: accent, transparent: true, opacity: 0.45, depthWrite: false });
-      const dGeo = new THREE.BoxGeometry(G.carW / 2, cabH * 0.96, 0.03);
-      const dl = new THREE.Mesh(dGeo, doorMat), dr = new THREE.Mesh(dGeo, doorMat);
-      dl.position.set(-G.carW / 4, cabH / 2 + 0.04, G.carD / 2 + 0.02); dr.position.set(G.carW / 4, cabH / 2 + 0.04, G.carD / 2 + 0.02);
-      car.add(dl, dr);
-      const fl = textSprite("1F", { color: "#0b0f14", bg: RACE_ACCENT[algo], size: 36, weight: 700, scale: 0.3 });
-      fl.position.set(0, cabH + 0.28, 0); car.add(fl);
-      b.cars.push({ car, dl, dr, fl, x, label: "" });
+      box(G.carW + 0.04, PLATE, G.carD + 0.04, metal, 0, PLATE / 2, 0, car);                       // floor
+      box(G.carW + 0.04, PLATE, G.carD + 0.04, metal, 0, PLATE + CAB_H + PLATE / 2, 0, car);       // roof
+      for (const sx of [-1, 1]) for (const sz of [-1, 1])
+        box(0.045, CAB_H, 0.045, metal, sx * G.carW / 2, PLATE + CAB_H / 2, sz * G.carD / 2, car);
+      const walls = new THREE.Mesh(new THREE.BoxGeometry(G.carW, CAB_H, G.carD), [glass, glass, hidden, hidden, hidden, glass]);
+      walls.position.y = PLATE + CAB_H / 2; car.add(walls);                                         // front face open: doors
+      const light = new THREE.Mesh(new THREE.PlaneGeometry(G.carW * 0.7, G.carD * 0.6), ceilMat);
+      light.rotation.x = Math.PI / 2; light.position.y = PLATE + CAB_H - 0.005; car.add(light);
+      // sliding glass doors, clipped at the cabin edges so they slide into the wall pockets
+      const xw = g.position.x + x, edge = G.carW / 2 - 0.02;
+      const planes = [new THREE.Plane(new THREE.Vector3(1, 0, 0), -(xw - edge)), new THREE.Plane(new THREE.Vector3(-1, 0, 0), xw + edge)];
+      const dGlass = new THREE.MeshPhysicalMaterial({ color: accent.clone().lerp(white, 0.55), metalness: 0.1, roughness: 0.06,
+        clearcoat: 1, transparent: true, opacity: 0.4, depthWrite: false, envMapIntensity: 1.6, clippingPlanes: planes, side: THREE.DoubleSide });
+      const dFrame = metal.clone(); dFrame.clippingPlanes = planes;
+      const door = (side) => {
+        const p = new THREE.Group();
+        const pane = new THREE.Mesh(new THREE.BoxGeometry(G.carW / 2 - 0.01, CAB_H - 0.02, 0.022), dGlass); p.add(pane);
+        const stile = new THREE.Mesh(new THREE.BoxGeometry(0.03, CAB_H - 0.02, 0.035), dFrame);
+        stile.position.x = -side * (G.carW / 4 - 0.015); p.add(stile);                             // leading edge
+        p.position.set(side * G.carW / 4, PLATE + CAB_H / 2, G.carD / 2 + 0.035); car.add(p);
+        return p;
+      };
+      const dl = door(-1), dr = door(1);
+      const fl = textSprite("1F", { color: "#0b0f14", bg: hex, size: 36, weight: 700, scale: 0.3 });
+      fl.position.set(0, PLATE * 2 + CAB_H + 0.3, 0); car.add(fl);
+      b.cars.push({ car, dl, dr, fl, cable, plate, x, label: "" });
     }
-    // avatars: riders (inside cabins) and waiting (on landings)
+    // avatars: capsule bodies coloured by destination + neutral heads; riders / waiting / walking
+    const bodyMat = new THREE.MeshStandardMaterial({ roughness: 0.42, metalness: 0.05, envMapIntensity: 0.6 });
     const mk = (n) => {
-      const mat = new THREE.MeshStandardMaterial({ roughness: 0.5 });
-      const body = new THREE.InstancedMesh(bodyGeo, mat, n), head = new THREE.InstancedMesh(headGeo, mat, n);
-      body.instanceMatrix.setUsage(THREE.DynamicDrawUsage); head.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-      for (let k = 0; k < n; k++) { body.setColorAt(k, new THREE.Color(1, 1, 1)); head.setColorAt(k, new THREE.Color(1, 1, 1)); }
+      const body = new THREE.InstancedMesh(bodyGeo, bodyMat, n), head = new THREE.InstancedMesh(headGeo, headMat, n);
+      for (const im of [body, head]) {
+        im.instanceMatrix.setUsage(THREE.DynamicDrawUsage); im.castShadow = true; im.frustumCulled = false;
+      }
+      for (let k = 0; k < n; k++) body.setColorAt(k, white);
       body.count = head.count = 0; g.add(body, head); return { body, head };
     };
     b.riders = mk(nC * race.capacity);
     b.waiting = mk(WAIT_MAX);
+    b.walk = mk(WALK_MAX);
     b.badges = [];
-    for (let k = 0; k < WAIT_MAX; k++) { const s = textSprite("1F", { size: 32, scale: 0.2 }); s.visible = false; g.add(s); b.badges.push(s); }
+    for (let k = 0; k < WAIT_MAX + WALK_MAX; k++) { const s = textSprite("1F", { size: 32, scale: 0.2 }); s.visible = false; g.add(s); b.badges.push(s); }
     b.more = [];   // "+n" overflow labels per floor
     for (let f = 0; f < nF; f++) { const s = textSprite("+0", { size: 32, scale: 0.24 }); s.visible = false;
       s.position.set(bW / 2 + 0.45, f * G.floorH + 0.3, depth / 2 + 1.0); g.add(s); b.more.push(s); }
     B.push(b);
   });
   world.userData = { H, total, bW, depth };
+  // light rig sized to the world
+  const R = Math.max(total, H) * 0.8 + 6;
+  sun.position.set(total * 0.35 + 10, H * 1.8 + 10, H * 1.2 + 18); sun.target.position.set(0, H * 0.4, 0);
+  Object.assign(sun.shadow.camera, { left: -R, right: R, top: R, bottom: -R, near: 1, far: R * 4 + 80 });
+  sun.shadow.camera.updateProjectionMatrix();
+  pool.scale.set(total * 1.5, total * 1.1, 1); pool.position.z = G.landing / 2;
   $("rLo").textContent = "1F"; $("rHi").textContent = `${nF}F`;
   camPreset("front", true);
 }
 
 // ------------------------------------------------------------ camera presets
 let camTween = null;
+function markCam(name) { document.querySelectorAll("#rCam button").forEach(b => b.classList.toggle("sel", b.dataset.cam === name)); }
 function camPreset(name, instant) {
   if (!world) return;
   const { H, total } = world.userData, cy = H * 0.55;
   const dist = Math.max(H * 1.95, total * 1.45);
   const P = { front: [0, cy, dist], iso: [total * 0.75, H * 1.05, dist * 0.8], top: [0, H + dist * 0.95, 0.01 + H * 0.15] }[name];
+  if (!P) return;
+  markCam(name);
   const to = new THREE.Vector3(...P), tgt = new THREE.Vector3(0, name === "top" ? 0 : cy, name === "top" ? 1.2 : 0);
   if (instant) { camera.position.copy(to); controls.target.copy(tgt); controls.update(); return; }
   camTween = { from: camera.position.clone(), fromT: controls.target.clone(), to, tgt, t0: performance.now() };
 }
 document.querySelectorAll("#rCam button").forEach(b => b.onclick = () => camPreset(b.dataset.cam));
 
+// ------------------------------------------------------------ race pre-processing
+// door samples are 0 closed / 0.5 moving / 1 open: turn each 0.5 run into a linear ramp
+function smoothDoor(d) {
+  const out = Float32Array.from(d), n = d.length, mid = (v) => Math.abs(v - 0.5) < 1e-6;
+  for (let a = 0; a < n;) {
+    if (!mid(d[a])) { a++; continue; }
+    let b = a; while (b + 1 < n && mid(d[b + 1])) b++;
+    const pv = a > 0 ? d[a - 1] : null, nv = b + 1 < n ? d[b + 1] : null;
+    const p = pv ?? (nv != null ? 1 - nv : 0), q = nv ?? (pv != null ? 1 - pv : 1), len = b - a + 2;
+    for (let k = a; k <= b; k++) {
+      const u = (k - a + 1) / len;
+      out[k] = p === q ? p + (1 - p) * (1 - Math.abs(2 * u - 1)) : p + (q - p) * u;   // open+close in one run: triangle
+    }
+    a = b + 1;
+  }
+  return out;
+}
+function tally(list) { const m = new Map(); for (const t of list) m.set(t, (m.get(t) || 0) + 1); return m; }
+// boarding / alighting events from consecutive frames, so passengers can walk instead of popping
+function passengerEvents(si) {
+  const fr = race.frames, board = [], alight = [];
+  for (let f = 1; f < fr.length; f++) {
+    const A = fr[f - 1].s[si], Bf = fr[f].s[si], t = fr[f].t;
+    const slot = [], cnt = new Map();             // queue slot of every waiting passenger in A (render order)
+    for (const [fl, , car] of A.w) { const key = fl * 64 + car, k = cnt.get(key) || 0; cnt.set(key, k + 1); slot.push(Math.min(k, PER_SLOT - 1)); }
+    const used = new Set();
+    Bf.c.forEach((cB, c) => {
+      const cA = A.c[c], ra = tally(cA[3]), rb = tally(cB[3]), floor = Math.round(cB[0]);
+      for (const [tgt, nb] of rb) {
+        let n = nb - (ra.get(tgt) || 0);
+        for (let j = 0; j < A.w.length && n > 0; j++) {
+          const w = A.w[j];
+          if (!used.has(j) && w[2] === c && w[1] === tgt && w[0] === floor) { used.add(j); board.push({ t, c, floor, tgt, k: slot[j] }); n--; }
+        }
+        for (; n > 0; n--) board.push({ t, c, floor, tgt, k: 0 });
+      }
+      for (const [tgt, na] of ra) {
+        let n = na - (rb.get(tgt) || 0);
+        cA[3].forEach((x, idx) => { if (x === tgt && n > 0) { alight.push({ t, c, floor, tgt, idx }); n--; } });
+      }
+    });
+  }
+  return { board, alight };
+}
+function prepRace() {
+  const fr = race.frames, n = fr.length;
+  race.P = []; race.D = []; race.ev = [];
+  race.algorithms.forEach((_, si) => {
+    const P = [], D = [];
+    for (let c = 0; c < race.cars; c++) {
+      const p = new Float32Array(n), d = new Float32Array(n);
+      for (let f = 0; f < n; f++) { const cc = fr[f].s[si].c[c]; p[f] = cc[0]; d[f] = cc[1]; }
+      P.push(p); D.push(smoothDoor(d));
+    }
+    race.P.push(P); race.D.push(D); race.ev.push(passengerEvents(si));
+  });
+  const ft = race.finish_time, fin = race.algorithms.filter(a => ft[a] != null);
+  race.winner = fin.length ? fin.reduce((p, q) => (ft[q] < ft[p] ? q : p)) : null;
+  race.firstFinish = race.winner ? ft[race.winner] : Infinity;
+}
+
 // ------------------------------------------------------------ per-frame update
+// monotone cubic (Fritsch-Butland) through the sampled positions: cars ease in/out, never overshoot a floor
+function posAt(P, x) {
+  const n = P.length, i = Math.min(n - 1, Math.floor(x)), a = x - i;
+  const p0 = P[Math.max(0, i - 1)], p1 = P[i], p2 = P[Math.min(n - 1, i + 1)], p3 = P[Math.min(n - 1, i + 2)];
+  const d0 = p1 - p0, d1 = p2 - p1, d2 = p3 - p2;
+  const m1 = d0 * d1 > 0 ? (2 * d0 * d1) / (d0 + d1) : 0, m2 = d1 * d2 > 0 ? (2 * d1 * d2) / (d1 + d2) : 0;
+  const a2 = a * a, a3 = a2 * a;
+  return (2 * a3 - 3 * a2 + 1) * p1 + (a3 - 2 * a2 + a) * m1 + (-2 * a3 + 3 * a2) * p2 + (a3 - a2) * m2;
+}
+function doorAt(D, x) {
+  const n = D.length, i = Math.min(n - 1, Math.floor(x)), a = x - i;
+  return easeIO(D[i] + (D[Math.min(n - 1, i + 1)] - D[i]) * a);
+}
+function ubound(ev, t) { let l = 0, h = ev.length; while (l < h) { const m = (l + h) >> 1; if (ev[m].t <= t) l = m + 1; else h = m; } return l; }
 const M = has3D ? new THREE.Matrix4() : null;
-function placeAvatar(set, k, x, y, z, color) {
-  M.makeTranslation(x, y + 0.13, z); set.body.setMatrixAt(k, M); set.body.setColorAt(k, color);
-  M.makeTranslation(x, y + 0.33, z); set.head.setMatrixAt(k, M); set.head.setColorAt(k, color);
+function placeAvatar(set, k, x, y, z, color, s = 1) {
+  M.makeScale(s, s, s); M.setPosition(x, y, z); set.body.setMatrixAt(k, M); set.body.setColorAt(k, color);
+  M.setPosition(x, y + HEAD_Y * s, z); set.head.setMatrixAt(k, M);
 }
 function commit(set, n) {
   set.body.count = set.head.count = n;
   set.body.instanceMatrix.needsUpdate = set.head.instanceMatrix.needsUpdate = true;
   if (set.body.instanceColor) set.body.instanceColor.needsUpdate = true;
-  if (set.head.instanceColor) set.head.instanceColor.needsUpdate = true;
 }
 const colorCache = new Map();
 const dc = (t) => { if (!colorCache.has(t)) colorCache.set(t, destColor(t)); return colorCache.get(t); };
+const grid = (k) => [((k % 4) - 1.5) * 0.24, (Math.floor(k / 4) - 1) * 0.3];      // 4 x 3 cabin floor grid
 
-function applyFrame() {
+function applyFrame(now = performance.now()) {
   if (!race || !B.length) return;
-  const fr = race.frames, x = Math.min(fr.length - 1, Math.max(0, T / race.frame_dt));
-  const i0 = Math.floor(x), i1 = Math.min(fr.length - 1, i0 + 1), a = x - i0;
-  const [lo] = race.floors, depth = world.userData.depth;
+  const fr = race.frames, x = Math.min(fr.length - 1, Math.max(0, T / race.frame_dt)), i0 = Math.floor(x);
+  const [lo] = race.floors, { depth, H } = world.userData;
+  const clock = REDUCED ? 0 : now / 1000, won = T >= race.firstFinish;
+  const queuePos = (cx, k) => [cx + ((k % 3) - 1) * 0.3, depth / 2 + 0.45 + Math.floor(k / 3) * 0.55];
   B.forEach((b, si) => {
-    const s0 = fr[i0].s[si], s1 = fr[i1].s[si];
+    const s0 = fr[i0].s[si], active = new Set(), carY = [];
+    // cars: eased motion, sliding doors, cable, landing glow
+    b.cars.forEach((cc, ci) => {
+      const pos = posAt(race.P[si][ci], x), open = doorAt(race.D[si][ci], x), y = (pos - lo) * G.floorH + 0.03;
+      carY.push(y);
+      cc.car.position.y = y;
+      const slide = open * G.carW * 0.49;
+      cc.dl.position.x = -G.carW / 4 - slide; cc.dr.position.x = G.carW / 4 + slide;
+      const top = y + PLATE * 2 + CAB_H, len = Math.max(0.01, H - top);
+      cc.cable.scale.y = len; cc.cable.position.y = top + len / 2;
+      const fl = Math.round(pos);
+      cc.plate.visible = open > 0.02;
+      if (cc.plate.visible) { cc.plate.material.opacity = 0.55 * open; cc.plate.position.y = (fl - lo) * G.floorH + 0.045; }
+      if (open > 0.15) active.add(fl - lo);
+      const dir = s0.c[ci][2], lab = lbl(fl) + (dir > 0 ? "▲" : dir < 0 ? "▼" : "");
+      if (lab !== cc.label) { setSprite(cc.fl, textMat(lab, { color: "#0b0f14", bg: RACE_ACCENT[b.algo], size: 36, weight: 700 }), 0.3); cc.label = lab; }
+    });
+    b.flLbl.forEach((s, f) => {
+      const on = active.has(f);
+      if (on !== b.lblOn[f]) { b.lblOn[f] = on; setSprite(s, on ? b.lblHi[f] : b.lblLo[f], on ? 0.48 : 0.42); }
+    });
+    // passengers walking right now (time-keyed, so scrubbing replays them exactly)
+    const ev = race.ev[si], boards = [], alights = [], skip = new Map(), dest = new Map();
+    for (let j = ubound(ev.board, T) - 1; j >= 0 && T - ev.board[j].t < D_BOARD; j--) {
+      const e = ev.board[j], key = e.c * 1000 + e.tgt; boards.push(e); skip.set(key, (skip.get(key) || 0) + 1);
+    }
+    for (let j = ubound(ev.alight, T) - 1; j >= 0 && T - ev.alight[j].t < D_ALIGHT; j--) alights.push(ev.alight[j]);
+    // riders standing in the cabins (boarders still walking in are held back)
     let nr = 0;
     s0.c.forEach((c0, ci) => {
-      const c1 = s1.c[ci], pos = c0[0] + (c1[0] - c0[0]) * a, door = c0[1] + (c1[1] - c0[1]) * a;
-      const cc = b.cars[ci], y = (pos - lo) * G.floorH + 0.03;
-      cc.car.position.y = y;
-      const slide = (G.carW / 2) * 0.92 * door;
-      cc.dl.position.x = -G.carW / 4 - slide; cc.dr.position.x = G.carW / 4 + slide;
-      const lab = lbl(Math.round(pos)) + (c0[2] > 0 ? "▲" : c0[2] < 0 ? "▼" : "");
-      if (lab !== cc.label) { setSprite(cc.fl, textMat(lab, { color: "#0b0f14", bg: RACE_ACCENT[b.algo], size: 36, weight: 700 }), 0.3); cc.label = lab; }
-      c0[3].forEach((tgt, k) => {              // riders: 4 x 3 grid on the cabin floor
-        const gx = (k % 4 - 1.5) * 0.24, gz = (Math.floor(k / 4) - 1) * 0.3;
-        placeAvatar(b.riders, nr++, cc.x + gx, y + 0.04, gz, dc(tgt));
-      });
+      const tg = c0[3], cx = b.cars[ci].x;
+      for (let k = tg.length - 1; k >= 0; k--) {
+        const key = ci * 1000 + tg[k], sk = skip.get(key) || 0;
+        if (sk > 0) { skip.set(key, sk - 1); if (!dest.has(key)) dest.set(key, []); dest.get(key).push(k); continue; }
+        const [gx, gz] = grid(k);
+        placeAvatar(b.riders, nr++, cx + gx, carY[ci] + PLATE, gz, dc(tg[k]));
+      }
     });
     commit(b.riders, nr);
-    // waiting passengers queue on the landing in front of their assigned shaft
+    // waiting queues on the landings, gently bobbing
     const slots = new Map(), overflow = new Map();
-    let nw = 0;
+    let nw = 0, nb = 0;
     for (const [fl, tgt, car] of s0.w) {
       const key = fl * 64 + car, k = slots.get(key) || 0;
       if (k >= PER_SLOT || nw >= WAIT_MAX) { overflow.set(fl, (overflow.get(fl) || 0) + 1); continue; }
       slots.set(key, k + 1);
-      const px = b.cars[car].x + (k % 3 - 1) * 0.3, pz = depth / 2 + 0.45 + Math.floor(k / 3) * 0.55, py = (fl - lo) * G.floorH + 0.03;
-      placeAvatar(b.waiting, nw, px, py, pz, dc(tgt));
-      const bd = b.badges[nw];
+      const [px, pz] = queuePos(b.cars[car].x, k), bob = 0.022 * Math.sin(clock * 2.4 + nw * 1.37);
+      const py = (fl - lo) * G.floorH + 0.03 + Math.max(0, bob);
+      placeAvatar(b.waiting, nw++, px, py, pz, dc(tgt));
+      const bd = b.badges[nb++];
       setSprite(bd, textMat(lbl(tgt), { color: "#0b0f14", bg: "#e6edf3", size: 32, weight: 700 }), 0.2);
-      bd.position.set(px, py + 0.6, pz); bd.visible = true;
-      nw++;
+      bd.position.set(px, py + 0.62 + bob, pz); bd.visible = true;
     }
-    for (let k = nw; k < b.badges.length && b.badges[k].visible; k++) b.badges[k].visible = false;
     commit(b.waiting, nw);
+    // walkers: landing -> cabin (boarding), cabin -> landing and away (alighting)
+    let nk = 0;
+    for (const e of boards) {
+      if (nk >= WALK_MAX) break;
+      const u = (T - e.t) / D_BOARD, v = easeIO(u), cc = b.cars[e.c], key = e.c * 1000 + e.tgt;
+      const idx = (dest.get(key) || []).shift() ?? s0.c[e.c][3].length;
+      const [qx, qz] = queuePos(cc.x, e.k), [gx, gz] = grid(idx), fy = (e.floor - lo) * G.floorH + 0.03;
+      const px = qx + (cc.x + gx - qx) * v, pz = qz + (gz - qz) * v;
+      const py = fy + (carY[e.c] + PLATE - fy) * v + 0.035 * Math.abs(Math.sin(u * Math.PI * 5)) * (1 - v);
+      placeAvatar(b.walk, nk++, px, py, pz, dc(e.tgt));
+      if (u < 0.6 && nb < b.badges.length) {
+        const bd = b.badges[nb++];
+        setSprite(bd, textMat(lbl(e.tgt), { color: "#0b0f14", bg: "#e6edf3", size: 32, weight: 700 }), 0.2);
+        bd.position.set(px, py + 0.62, pz); bd.visible = true;
+      }
+    }
+    for (const e of alights) {
+      if (nk >= WALK_MAX) break;
+      const u = (T - e.t) / D_ALIGHT, cc = b.cars[e.c], fy = (e.floor - lo) * G.floorH + 0.03, side = e.idx % 2 ? 1 : -1;
+      const [gx, gz] = grid(e.idx);
+      const sx = cc.x + gx, mx = cc.x + side * 0.15, mz = depth / 2 + 0.55;
+      const ex = cc.x + side * (0.55 + 0.12 * (e.idx % 3)), ez = depth / 2 + G.landing - 0.35;
+      let px, pz;
+      if (u < 0.45) { const v = easeIO(u / 0.45); px = sx + (mx - sx) * v; pz = gz + (mz - gz) * v; }
+      else { const v = easeIO((u - 0.45) / 0.55); px = mx + (ex - mx) * v; pz = mz + (ez - mz) * v; }
+      const s = u > 0.75 ? Math.max(0.001, 1 - (u - 0.75) / 0.25) : 1;                    // fade out by shrinking
+      placeAvatar(b.walk, nk++, px, fy + 0.035 * Math.abs(Math.sin(u * Math.PI * 6)), pz, dc(e.tgt), s);
+    }
+    commit(b.walk, nk);
+    for (let k = nb; k < b.badges.length; k++) if (b.badges[k].visible) b.badges[k].visible = false;
     b.more.forEach((s, f) => {
       const n = overflow.get(f + lo) || 0;
       s.visible = n > 0;
       if (n) setSprite(s, textMat(`+${n}`, { color: "#f2b84b", size: 32, weight: 700 }), 0.24);
     });
+    // winner: pulsing LED glow, halo behind the tower, floating trophy
+    const w = won && b.algo === race.winner, pulse = REDUCED ? 0.5 : 0.5 + 0.5 * Math.sin(now / 260);
+    b.glow.forEach(m => { m.opacity = w ? 0.5 + 0.3 * pulse : won ? 0.18 : 0.32; });
+    b.halo.visible = w; if (w) b.halo.material.opacity = 0.16 + 0.1 * pulse;
+    b.crown.visible = w; if (w) b.crown.position.y = H + 2.6 + 0.12 * pulse;
   });
   updateHud(fr[i0]);
 }
 
 // ------------------------------------------------------------ HUD
+const fmtS = (v) => `${Math.abs(v).toFixed(1)} s`;
 function buildHud() {
   $("lanes").innerHTML = race.algorithms.map((a, i) => `
-    <div class="lane" id="lane${i}">
+    <div class="lane" id="lane${i}" style="--win:${RACE_ACCENT[a]}">
       <div class="l1"><span class="tag" style="background:${RACE_ACCENT[a]}">${a}</span>
         <span class="name">${race.labels[a]}</span><span class="place" id="place${i}"></span></div>
       <div class="prog"><i id="prog${i}" style="background:${RACE_ACCENT[a]}"></i></div>
@@ -914,12 +1204,35 @@ function buildHud() {
   const end = race.frames[race.frames.length - 1].t;
   $("rScrub").max = Math.round(end * 10);
   $("rInfo").textContent = `${race.requests} identical calls · ${race.profile === "session" ? "live-run calls" : race.profile.replace("_", "-")}`;
+  buildBanner();
+}
+// finish banner: who delivered 100 % first, and exactly how much time DD saved against each baseline
+function buildBanner() {
+  const el = $("rWin"), w = race.winner;
+  el.hidden = true;
+  if (!w) { el.innerHTML = ""; return; }
+  const ft = race.finish_time, avg = {};
+  race.algorithms.forEach((a, i) => { avg[a] = race.summary && race.summary[i] ? race.summary[i].avg_total : null; });
+  const chip = (d, o) => d == null ? `<span class="chip">${o} unfinished</span>`
+    : `<span class="chip ${d >= 0 ? "gain" : "loss"}">${d >= 0 ? "saves" : "loses"} ${fmtS(d)} vs ${o}</span>`;
+  const others = race.algorithms.filter(a => a !== "DD"), hasDD = race.algorithms.includes("DD");
+  const rowFinish = hasDD && ft.DD != null ? others.map(o => chip(ft[o] != null ? ft[o] - ft.DD : null, o)).join("") : "";
+  const rowTrip = hasDD && avg.DD != null ? others.map(o => chip(avg[o] != null ? avg[o] - avg.DD : null, o)).join("") : "";
+  el.style.setProperty("--win", RACE_ACCENT[w]);
+  el.innerHTML = `
+    <div class="w-top"><span class="w-cup" aria-hidden="true">🏆</span><div>
+      <div class="w-title"><span class="tag" style="background:${RACE_ACCENT[w]}">${w}</span>${race.labels[w]} finishes first</div>
+      <div class="w-sub">all ${race.requests} passengers delivered at <b>${ft[w].toFixed(1)} s</b></div></div></div>
+    ${rowFinish ? `<div class="w-row"><span class="w-k">DD · finish time</span>${rowFinish}</div>` : ""}
+    ${rowTrip ? `<div class="w-row"><span class="w-k">DD · avg trip / passenger</span>${rowTrip}</div>` : ""}`;
 }
 function updateHud(f) {
   const end = race.frames[race.frames.length - 1].t;
   $("rClock").textContent = `${T.toFixed(1)} s`;
   $("rTime").textContent = `${T.toFixed(0)} / ${end.toFixed(0)} s`;
   if (document.activeElement !== $("rScrub")) $("rScrub").value = Math.round(T * 10);
+  const won = T >= race.firstFinish;
+  if ($("rWin").hidden === won && race.winner) $("rWin").hidden = !won;
   const order = race.algorithms.filter(a => race.finish_time[a] != null).sort((p, q) => race.finish_time[p] - race.finish_time[q]);
   race.algorithms.forEach((a, i) => {
     const [del, wait, stops] = f.s[i].k;
@@ -931,9 +1244,10 @@ function updateHud(f) {
     const ft = race.finish_time[a], pl = $(`place${i}`);
     if (ft != null && T >= ft) {
       const rank = order.indexOf(a) + 1;
-      pl.textContent = `${["", "1st", "2nd", "3rd"][rank] || rank + "th"} · done ${ft.toFixed(0)} s`;
+      pl.textContent = `${rank === 1 ? "🏆 " : ""}${["", "1st", "2nd", "3rd"][rank] || rank + "th"} · done ${ft.toFixed(0)} s`;
       pl.className = "place" + (rank === 1 ? " won" : "");
     } else { pl.textContent = ""; pl.className = "place"; }
+    $(`lane${i}`).classList.toggle("win", won && a === race.winner);
   });
 }
 
@@ -961,9 +1275,9 @@ function tick(ts) {
     T = Math.min(end, T + dt * speed);
     if (T >= end) setPlaying(false);
   }
-  if (race) applyFrame();
+  if (race) applyFrame(ts);
   if (camTween) {
-    const k = Math.min(1, (performance.now() - camTween.t0) / 700), e = k * k * (3 - 2 * k);
+    const k = Math.min(1, (performance.now() - camTween.t0) / 900), e = easeIO(k);
     camera.position.lerpVectors(camTween.from, camTween.to, e); controls.target.lerpVectors(camTween.fromT, camTween.tgt, e);
     if (k >= 1) camTween = null;
   }
@@ -982,7 +1296,7 @@ async function loadRace() {
     const r = await fetch(`/api/race?${q}`), data = await r.json();
     if (data.error) throw new Error(data.error);
     race = data; T = 0; colorCache.clear();
-    buildWorld(); buildHud();
+    prepRace(); buildWorld(); buildHud();
     const hp = new URLSearchParams(location.hash.slice(1));     // e.g. #race&t=150&cam=iso
     if (hp.get("cam")) camPreset(hp.get("cam"), true);
     if (hp.get("t")) T = Math.max(0, +hp.get("t") || 0);
