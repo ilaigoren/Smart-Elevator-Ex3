@@ -183,7 +183,7 @@
   <div class="hdr-actions">
     <button class="primary" id="btnView" title="Switch between the 3D race and the engineering view">3D race view</button>
     <button id="btnCompare" title="Run the loaded traffic through FCFS, SCAN and DD">Compare all algorithms</button>
-    <a class="btn" id="btnCsv" href="/api/export/unified.csv" download="unified_simulation_output.csv"
+    <a class="btn" id="btnCsv" href="/api/export/output.csv" download="output.csv"
        title="Unified request list + stop events of the current run">Download output CSV</a>
   </div>
 </header>
@@ -307,7 +307,8 @@
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
 <script>
 const COLORS = ["#f2b84b", "#58a6ff", "#3fb950", "#d2a8ff", "#ff7b72", "#79c0ff", "#ffa657", "#56d4dd"];
-const carName = i => String.fromCharCode(65 + i);
+let CAR_NAMES = [];   // contract elevator ids ("E1", ...) from the server
+const carName = i => CAR_NAMES[i] || String.fromCharCode(65 + i);
 const $ = id => document.getElementById(id);
 const cv = $("cv"), ctx = cv.getContext("2d");
 let prev = null, cur = null, curAt = 0, floorsInit = false;
@@ -327,6 +328,7 @@ async function poll() {
   try {
     const s = await api("/api/state");
     prev = cur; cur = s; curAt = performance.now();
+    CAR_NAMES = s.elevators.map(e => e.name);
     if (!floorsInit) initControls(s);
     updatePanels(s);
   } catch (e) { /* server restarting */ }
@@ -335,12 +337,12 @@ async function poll() {
 
 function initControls(s) {
   floorsInit = true;
-  const [lo, hi] = s.floors;
+  const floors = s.building_floors || [], lobby = s.lobby;
   for (const sel of [$("src"), $("dst")]) {
     sel.innerHTML = "";
-    for (let f = hi; f >= lo; f--) sel.add(new Option(f === lo ? `${f} (L)` : f, f));
+    for (const f of [...floors].reverse()) sel.add(new Option(f === lobby ? `${f} (L)` : f, f));
   }
-  $("src").value = lo; $("dst").value = Math.min(hi, lo + 5);
+  $("src").value = lobby; $("dst").value = floors.includes(lobby + 5) ? lobby + 5 : floors[floors.length - 1];
   $("algo").value = s.algorithm;
   $("profile").value = s.session.traffic ? s.session.profile : "manual";
   $("rate").value = s.session.rate;
@@ -383,7 +385,7 @@ $("tele").onclick = async ev => {
   const car = +b.dataset.car, on = b.dataset.on === "1";
   const r = await api("/api/control", { action: "obstruct", car, on });
   if (r.error) toast(r.error);
-  else toast(on ? `car ${carName(car)}: door obstruction raised · DD avoids this car` : `car ${carName(car)}: obstruction cleared`);
+  else toast(on ? `car ${carName(car)}: door obstruction raised · the algorithm will see it stall and avoid it` : `car ${carName(car)}: obstruction cleared`);
 };
 
 // ------------------------------------------------------------- ESP32 link
@@ -484,8 +486,8 @@ function draw() {
     const y = yOf(f);
     ctx.fillStyle = (f - lo) % 2 ? "#12171d" : "#0e1116";
     ctx.fillRect(0, y, W, fh);
-    ctx.fillStyle = f === lo ? "#f2b84b" : "#8b98a5";
-    ctx.textAlign = "right"; ctx.fillText(f === lo ? `L ${f}` : f, left - 10, y + fh / 2);
+    ctx.fillStyle = f === cur.lobby ? "#f2b84b" : f < 0 ? "#6e7b88" : "#8b98a5";
+    ctx.textAlign = "right"; ctx.fillText(f === cur.lobby ? `L ${f}` : f, left - 10, y + fh / 2);
   }
   ctx.fillStyle = "#8b98a5"; ctx.textAlign = "left"; ctx.font = "11px system-ui, sans-serif";
   ctx.fillText("WAITING  (destination · car)", left, 12);
@@ -513,6 +515,13 @@ function draw() {
   cur.elevators.forEach((e, i) => {
     const x = shaftsX + i * (shaftW + shaftGap), color = COLORS[i % COLORS.length];
     ctx.fillStyle = "#0a0d11"; ctx.fillRect(x, top, shaftW, nF * fh);
+    // floors this car does not stop at (express / partial-range cars)
+    const served = new Set(e.floors || []);
+    ctx.fillStyle = "rgba(255,255,255,0.035)";
+    for (let f = lo; f <= hi; f++) if (!served.has(f)) {
+      const y = yOf(f);
+      for (let k = -fh; k < shaftW; k += 8) { ctx.fillRect(x + Math.max(0, k), y + fh / 2, Math.min(4, shaftW - Math.max(0, k)), 1); }
+    }
     ctx.strokeStyle = "#2a333e"; ctx.strokeRect(x + .5, top + .5, shaftW - 1, nF * fh - 1);
     ctx.fillStyle = color; ctx.textAlign = "center"; ctx.font = "600 12px system-ui, sans-serif";
     ctx.fillText(carName(i), x + shaftW / 2, 12);
@@ -659,8 +668,8 @@ $("speed").oninput = () => {
 $("btnCall").onclick = async () => {
   const src = +$("src").value, target = +$("dst").value;
   if (src === target) { toast("origin and destination must differ"); return; }
-  const r = await api("/api/call", { src, target });
-  if (r.error) toast(r.error); else toast(`call #${r.request_id}: ${src} → ${target}`);
+  const r = await api("/api/call", { src, dst: target });
+  if (r.error) toast(r.error); else toast(`call ${r.request_id}: ${src} → ${target}`);
 };
 
 poll();
@@ -702,7 +711,7 @@ const origCompare = $("btnCompare").onclick;
 $("btnCompare").onclick = () => { setView("eng"); origCompare(); };
 
 // ------------------------------------------------------------ helpers
-const lbl = (f) => `${f - race.floors[0] + 1}F`;
+const lbl = (f) => `${f}`;   // contract floor numbers (negative = basement)
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 const easeIO = (t) => (t = clamp01(t), t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);   // cubic ease-in-out
 const lin = (c) => new THREE.Color(c).convertSRGBToLinear();     // sRGB hex -> linear (renderer outputs sRGB)
@@ -879,8 +888,8 @@ function buildWorld() {
     // floor badges: normal + glowing "car stopped here" variant
     b.flLbl = []; b.lblLo = []; b.lblHi = []; b.lblOn = [];
     for (let f = 0; f < nF; f++) {
-      b.lblLo.push(textMat(`${f + 1}F`, { color: f === race.lobby - lo ? "#f2b84b" : "#8b98a5", size: 40 }));
-      b.lblHi.push(textMat(`${f + 1}F`, { color: "#0b0f14", bg: hex, size: 40, weight: 800 }));
+      b.lblLo.push(textMat(`${lo + f}`, { color: f === race.lobby - lo ? "#f2b84b" : "#8b98a5", size: 40 }));
+      b.lblHi.push(textMat(`${lo + f}`, { color: "#0b0f14", bg: hex, size: 40, weight: 800 }));
       const s = new THREE.Sprite(b.lblLo[f]); setSprite(s, b.lblLo[f], 0.42);
       s.position.set(-bW / 2 - 0.6, f * G.floorH + 0.35, depth / 2 + 0.2); g.add(s);
       b.flLbl.push(s); b.lblOn.push(false);
@@ -974,7 +983,7 @@ function buildWorld() {
   Object.assign(sun.shadow.camera, { left: -R, right: R, top: R, bottom: -R, near: 1, far: R * 4 + 80 });
   sun.shadow.camera.updateProjectionMatrix();
   pool.scale.set(total * 1.5, total * 1.1, 1); pool.position.z = G.landing / 2;
-  $("rLo").textContent = "1F"; $("rHi").textContent = `${nF}F`;
+  $("rLo").textContent = `${lo}`; $("rHi").textContent = `${hi}`;
   camPreset("front", true);
 }
 
@@ -1296,6 +1305,7 @@ async function loadRace() {
     const r = await fetch(`/api/race?${q}`), data = await r.json();
     if (data.error) throw new Error(data.error);
     race = data; T = 0; colorCache.clear();
+    if (data.car_names) CAR_NAMES = data.car_names;
     prepRace(); buildWorld(); buildHud();
     const hp = new URLSearchParams(location.hash.slice(1));     // e.g. #race&t=150&cam=iso
     if (hp.get("cam")) camPreset(hp.get("cam"), true);

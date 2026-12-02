@@ -73,27 +73,57 @@ def test_last_passenger_leaves_car_idle():
     assert dd.service_stop(3, -1, [[3, 0]], [], 1, 8) == ([0], [], 0)
 
 
+# ------------------------------------------------------------- kinematics
+@pytest.mark.parametrize("dist,v0,vmax,acc,expected", [
+    (10, 0, 1.0, 0.5, 10 / 1.0 + 1.0 / 0.5),         # trapezoid: d/v + v/a
+    (1, 0, 1.0, 0.5, 2 * (1 / 0.5) ** 0.5),          # triangle: never reaches vmax
+    (2.5, 1.0, 1.0, 1.0, 2.0 + 1.0),                 # already cruising: cruise 2 floors + brake 1 s
+    (0.5, 1.0, 1.0, 1.0, 1.0),                       # exactly the braking distance
+    (0, 0, 1.0, 1.0, 0.0),
+])
+def test_travel_time(dist, v0, vmax, acc, expected):
+    assert dd.travel_time(dist, v0, vmax, acc) == pytest.approx(expected)
+
+
+def test_example_config_e1_lobby_to_seventh_floor():
+    # CONTRACT example E1: vmax 0.8, acc 0.3 -> 7 floors = 7/0.8 + 0.8/0.3
+    assert dd.travel_time(7, 0, 0.8, 0.3) == pytest.approx(8.75 + 8 / 3)
+
+
 # --------------------------------------------------------------- simulate
 def test_single_trip_timing_is_exact(params):
-    # idle at 0; request 5 -> 12.  travel 2+5=7, open 9, board 10, close 12,
-    # travel 2+7=21, open 23, alight 24
-    r = dd.simulate(car(pos=0), params, [5, 12])
-    assert r["new_pickup"] == pytest.approx(10.0)
-    assert r["new_arrival"] == pytest.approx(24.0)
-    assert r["cost"] == pytest.approx(24.0)
-    assert r["stops"] == 2 and r["finish"] == pytest.approx(26.0)
+    # idle at 0; request 5 -> 9.  travel 5 floors = 6 s, doors open at 8 (PICKUP),
+    # board 1 + close 2 -> 11, travel 4 floors = 5 s -> 16, doors open at 18 (DROPOFF)
+    r = dd.simulate(car(pos=0), params, [5, 9])
+    assert r["new_pickup"] == pytest.approx(8.0)
+    assert r["new_arrival"] == pytest.approx(18.0)
+    assert r["cost"] == pytest.approx(18.0)
+    assert r["stops"] == 2 and r["finish"] == pytest.approx(21.0)
+
+
+def test_per_car_physics_override_params(params):
+    slow = car(pos=0, phys=dict(params, vmax=0.5, acc=0.25))
+    assert dd.simulate(slow, params, [0, 4])["new_arrival"] > dd.simulate(car(pos=0), params, [0, 4])["new_arrival"]
+    assert dd.simulate(car(pos=0), None, [0, 4])["new_arrival"] == pytest.approx(2 + 1 + 2 + 5 + 2)
 
 
 def test_busy_time_shifts_everything(params):
-    r0 = dd.simulate(car(pos=0), params, [5, 12])
-    r1 = dd.simulate(car(pos=0, busy=3.5), params, [5, 12])
+    r0 = dd.simulate(car(pos=0), params, [5, 9])
+    r1 = dd.simulate(car(pos=0, busy=3.5), params, [5, 9])
     assert r1["new_arrival"] - r0["new_arrival"] == pytest.approx(3.5)
 
 
-def test_moving_car_pays_only_deceleration(params):
-    # moving up at 3.0, rider to 6: 3 floors + accel/2
-    r = dd.simulate(car(pos=3, dir=1, moving=True, riders=[6]), params)
-    assert r["cost"] == pytest.approx(3 + 1 + 2 + 1)
+def test_moving_car_continues_from_its_speed(params):
+    # cruising up at 1 floor/s from 3.0 to a rider's floor 6: cruise 2.5 + brake 1 = 3.5, doors 2
+    r = dd.simulate(car(pos=3, dir=1, moving=True, v=1.0, riders=[6]), params)
+    assert r["cost"] == pytest.approx(5.5)
+
+
+def test_moving_car_cannot_stop_inside_its_braking_distance(params):
+    # at 3.8 going up at 1 floor/s the car needs 0.5 floors to stop: floor 4 is lost
+    trace = []
+    dd.simulate(car(pos=3.8, dir=1, moving=True, v=1.0, riders=[6], waiting=[[4, 8]]), params, None, trace)
+    assert trace[0] == 6 and 4 in trace
 
 
 def test_empty_car_costs_nothing(params):
@@ -133,8 +163,11 @@ def test_choose_avoids_full_car(params):
 
 
 def test_handle_allocate_wire_protocol(params):
-    payload = {"req": {"id": 42, "time": 1.0, "src": 3, "target": 0},
-               "elevators": [car(id=0, pos=9), car(id=1, pos=3)], "params": params}
+    payload = {"req": {"id": "R42", "src": 3, "dst": 0},
+               "elevators": [car(id=0, pos=9), car(id=1, pos=3)]}
     resp = dd.handle_allocate(payload)
-    assert resp == {"request_id": 42, "elevator_id": 1, "costs": resp["costs"], "algo": "DD"}
+    assert resp == {"request_id": "R42", "elevator_id": 1, "costs": resp["costs"], "algo": "DD"}
     assert len(resp["costs"]) == 2
+    legacy = {"req": {"id": 1, "src": 3, "target": 0}, "elevators": [car(id=0, pos=9), car(id=1, pos=3)],
+              "params": params}
+    assert dd.handle_allocate(legacy)["elevator_id"] == 1

@@ -25,6 +25,16 @@ def test_race_frames_track_kpis(cfg):
         assert race["finish_time"][algo] >= 30
 
 
+def test_race_on_example_config_has_basement_and_express_car(example_cfg):
+    from src.generator.request_generator import RequestGenerator
+    rq = RequestGenerator(example_cfg.contract, "lunch", rate_per_min=12, duration_sec=60).generate()
+    race = run_race(example_cfg, rq, duration_sec=60)
+    assert race["floors"] == [-2, 20] and race["lobby"] == 0
+    assert race["car_names"] == ["E1", "E2"] and race["capacities"] == [13, 20]
+    assert 5 not in race["car_floors"][1] and -2 in race["car_floors"][0]
+    assert all(s["k"][0] == len(rq) for s in race["frames"][-1]["s"])
+
+
 def test_finish_order_dd_beats_fcfs_on_shared_lobby_traffic(cfg):
     rq = reqs(*[(t * 0.5, 0, 9 if t % 2 else 5) for t in range(16)])
     race = run_race(cfg, rq, duration_sec=10)

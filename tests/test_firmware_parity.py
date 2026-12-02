@@ -15,7 +15,7 @@ import pytest
 from src.core import dd_core
 from src.generator.request_generator import RequestGenerator
 from src.simulator.engine import Simulator
-from tests.conftest import PARAMS
+from tests.conftest import PHYS  # noqa: F401  (documented default physics)
 
 
 def test_micropython_copy_is_identical(repo_root):
@@ -40,7 +40,7 @@ def _scenarios(cfg, n_random=300):
     """Realistic snapshots captured from a running simulation + random states."""
     rng = random.Random(123)
     out = []
-    reqs = RequestGenerator(cfg, "lunch", seed=5, rate_per_min=25, duration_sec=400).generate()
+    reqs = RequestGenerator(cfg.contract, "lunch", seed=5, rate_per_min=25, duration_sec=400).generate()
     sim = Simulator(cfg, reqs)
     while not sim.finished():
         sim.step()
@@ -61,22 +61,27 @@ def _scenarios(cfg, n_random=300):
             for _ in range(rng.randint(0, 6)):
                 s = rng.randint(0, 9)
                 waiting.append([s, rng.choice([f for f in range(10) if f != s])])
-            states.append({"id": i, "pos": round(pos, 4), "dir": d, "moving": moving,
-                           "busy": round(rng.random() * 5, 3), "cap": cap, "riders": riders, "waiting": waiting})
+            phys = {"vmax": rng.choice([0.8, 1.0, 1.6]), "acc": rng.choice([0.3, 0.5, 1.0]),
+                    "door_open": 2.0, "door_close": rng.choice([2.0, 2.5]), "board": rng.choice([1.0, 1.2])}
+            v = round(rng.random() * phys["vmax"], 4) if moving else 0.0
+            states.append({"id": i, "pos": round(pos, 4), "dir": d, "moving": moving, "v": v,
+                           "busy": round(rng.random() * 5, 3), "cap": cap, "riders": riders, "waiting": waiting,
+                           "phys": phys})
         src = rng.randint(0, 9)
         out.append((src, rng.choice([f for f in range(10) if f != src]), states))
     return out
 
 
 def _encode(scenarios) -> str:
-    p = PARAMS
-    lines = [f"{p['speed']} {p['door_open']} {p['door_close']} {p['transfer']} {p['accel']}", str(len(scenarios))]
+    lines = [str(len(scenarios))]
     for src, dst, states in scenarios:
         lines.append(f"{src} {dst} {len(states)}")
         for s in states:
             w = " ".join(f"{a} {b}" for a, b in s["waiting"])
             r = " ".join(str(x) for x in s["riders"])
-            lines.append(f"{s['id']} {s['pos']!r} {s['dir']} {int(s['moving'])} {s['busy']!r} {s['cap']} "
+            p = s["phys"]
+            lines.append(f"{s['id']} {s['pos']!r} {s['dir']} {int(s['moving'])} {s['v']!r} {s['busy']!r} {s['cap']} "
+                         f"{p['vmax']!r} {p['acc']!r} {p['door_open']!r} {p['door_close']!r} {p['board']!r} "
                          f"{len(s['riders'])} {r} {len(s['waiting'])} {w}")
     return "\n".join(lines) + "\n"
 
@@ -93,6 +98,6 @@ def test_cpp_port_matches_python(cfg, repo_root, tmp_path):
     assert len(lines) == len(scen)
     for (src, dst, states), line in zip(scen, lines):
         parts = line.split()
-        best_py, costs_py = dd_core.choose_elevator(states, src, dst, PARAMS)
+        best_py, costs_py = dd_core.choose_elevator(states, src, dst, None)
         assert int(parts[0]) == best_py
         assert [float(x) for x in parts[1:]] == pytest.approx(costs_py, rel=1e-9, abs=1e-6)

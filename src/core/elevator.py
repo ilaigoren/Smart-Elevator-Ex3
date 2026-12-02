@@ -1,11 +1,22 @@
-"""Elevator car: physics state machine + passenger bookkeeping."""
+"""Elevator car: physics state machine + passenger bookkeeping.
+
+Kinematics follow ``CONTRACT.md`` Section 7 exactly: constant acceleration
+``acceleration_floors_per_s2`` up to ``max_speed_floors_per_s``, cruise, then
+a constant deceleration of the same magnitude.  The trajectory is integrated
+analytically, so event times do not depend on the simulator's time step.
+
+A stop costs ``door_open_s`` (doors opening) + one ``boarding_s`` per
+passenger leaving or entering + ``door_close_s``.  PICKUP and DROPOFF happen
+the moment the doors have finished opening (Section 12).
+"""
 from __future__ import annotations
 
 import math
 import random
 from typing import Callable, Optional
 
-from .config import ElevatorSpec
+from . import dd_core
+from .config import ElevatorConfig
 from .models import Direction, ElevatorPhase, Passenger, StopAction, StopEvent
 from .routing import CollectivePolicy, RoutingPolicy
 
@@ -15,45 +26,75 @@ EventSink = Callable[[StopEvent], None]
 # --- simulated cabin sensors ---------------------------------------------
 #: mean / std-dev / clamp range of a passenger's body mass (kg)
 PASSENGER_KG_MEAN, PASSENGER_KG_SD, PASSENGER_KG_RANGE = 75.0, 12.0, (40.0, 130.0)
-#: rated load per capacity slot (EN 81-20 uses 75 kg per person)
-RATED_KG_PER_PERSON = 75.0
 #: vibration (RMS, m/s^2) - baseline, extra at full speed, extra while doors move
 VIB_IDLE, VIB_PER_SPEED, VIB_DOORS, VIB_NOISE = 0.02, 0.12, 0.05, 0.01
 VIB_ALERT = 0.25
 
 
-def passenger_weight(rid: int) -> float:
+def passenger_weight(rid: str) -> float:
     """Deterministic pseudo-random body mass for request ``rid`` (reproducible runs)."""
-    w = random.Random(rid * 7919 + 17).gauss(PASSENGER_KG_MEAN, PASSENGER_KG_SD)
+    w = random.Random(f"weight:{rid}").gauss(PASSENGER_KG_MEAN, PASSENGER_KG_SD)
     lo, hi = PASSENGER_KG_RANGE
     return round(min(hi, max(lo, w)), 1)
 
 
+class MotionProfile:
+    """Trip of ``dist`` floors from speed ``v0`` to rest: accelerate to ``vp``
+    (<= vmax), cruise, decelerate.  Times are relative to the profile start."""
+
+    __slots__ = ("v0", "vp", "acc", "dec", "t1", "t2", "t3", "d1", "d2")
+
+    def __init__(self, dist: float, v0: float, vmax: float, acc: float) -> None:
+        v0 = min(v0, vmax)
+        vp = min(vmax, math.sqrt(acc * dist + 0.5 * v0 * v0))
+        self.v0, self.acc = v0, acc
+        if vp < v0:                     # cannot brake in time (rounding): uniform braking
+            self.vp, self.dec = v0, (v0 * v0 / (2 * dist) if dist > _TOL else acc)
+            self.t1 = self.t2 = self.d1 = self.d2 = 0.0
+            self.t3 = v0 / self.dec if self.dec > 0 else 0.0
+            return
+        self.vp, self.dec = vp, acc
+        self.d1 = (vp * vp - v0 * v0) / (2 * acc)
+        d3 = vp * vp / (2 * acc)
+        self.d2 = max(0.0, dist - self.d1 - d3)
+        self.t1 = (vp - v0) / acc
+        self.t2 = self.d2 / vp if vp > 0 else 0.0
+        self.t3 = vp / acc
+
+    @property
+    def duration(self) -> float:
+        return self.t1 + self.t2 + self.t3
+
+    def at(self, tau: float) -> tuple[float, float, ElevatorPhase]:
+        """Distance covered, speed and phase after ``tau`` seconds."""
+        if tau <= self.t1:
+            return self.v0 * tau + 0.5 * self.acc * tau * tau, self.v0 + self.acc * tau, ElevatorPhase.STARTING
+        if tau <= self.t1 + self.t2:
+            return self.d1 + self.vp * (tau - self.t1), self.vp, ElevatorPhase.MOVING
+        u = min(tau - self.t1 - self.t2, self.t3)
+        return (self.d1 + self.d2 + self.vp * u - 0.5 * self.dec * u * u,
+                max(0.0, self.vp - self.dec * u), ElevatorPhase.STOPPING)
+
+
 class Elevator:
-    """One car in a shaft.
+    """One car in a shaft, configured by a contract ``Elevator`` record.
 
-    Motion model (identical to the one used by the DD estimator):
-
-    * leaving a floor costs ``accel_decel_delay / 2`` (STARTING),
-    * cruising costs ``1 / speed`` seconds per floor (MOVING),
-    * arriving costs ``accel_decel_delay / 2`` (STOPPING),
-    * each stop costs ``door_open + transfer * (alighting + boarding) + door_close``.
-
-    Who alights/boards is decided on arrival by the routing policy and the
-    passengers physically move when the doors have finished opening.
+    ``elevator_id`` is the car's index (used by the GUI and the firmware wire
+    format); ``name`` is its contract id such as ``"E1"``.
     """
 
-    def __init__(self, elevator_id: int, spec: ElevatorSpec, min_floor: int, max_floor: int,
-                 start_floor: int = 0, policy: Optional[RoutingPolicy] = None) -> None:
-        if not (min_floor <= start_floor <= max_floor):
-            raise ValueError("start_floor outside building")
+    def __init__(self, elevator_id: int, spec: ElevatorConfig, policy: Optional[RoutingPolicy] = None) -> None:
         self.elevator_id = elevator_id
         self.spec = spec
-        self.min_floor = min_floor
-        self.max_floor = max_floor
+        self.name = spec.id
+        self.floors = spec.floors
+        self.min_floor = spec.min_floor
+        self.max_floor = spec.max_floor
+        self.capacity = spec.max_persons
         self.policy: RoutingPolicy = policy or CollectivePolicy()
 
-        self.position: float = float(start_floor)
+        self.position: float = float(spec.initial_floor)
+        self.velocity: float = 0.0          # speed magnitude, floors/s
         self.direction: int = Direction.IDLE.value
         self.phase: ElevatorPhase = ElevatorPhase.IDLE
         self.timer: float = 0.0
@@ -62,7 +103,7 @@ class Elevator:
         self.riders: list[Passenger] = []
         self.waiting: list[Passenger] = []
         self._plan: Optional[tuple[list[Passenger], list[Passenger], int]] = None
-        self._last_transfers: int = 0
+        self._dwell: float = 0.0            # boarding/alighting time of the current stop
 
         # fault injection: light-curtain / door-edge obstruction
         self.door_obstructed: bool = False
@@ -81,88 +122,97 @@ class Elevator:
 
     @property
     def is_moving(self) -> bool:
-        return self.phase in (ElevatorPhase.STARTING, ElevatorPhase.MOVING)
+        return self.phase in (ElevatorPhase.STARTING, ElevatorPhase.MOVING, ElevatorPhase.STOPPING)
 
     @property
     def current_floor(self) -> int:
         return int(round(self.position))
 
+    @property
+    def last_floor(self) -> int:
+        """Last whole floor reached or passed (``ElevatorState.floor``)."""
+        if self.direction > 0:
+            return math.floor(self.position + 1e-6)
+        if self.direction < 0:
+            return math.ceil(self.position - 1e-6)
+        return self.current_floor
+
+    @property
+    def route_position(self) -> float:
+        """Position routing decisions are made from: the braking point while
+        moving (a car cannot stop before it), the car itself otherwise."""
+        if not self.is_moving or self.direction == 0:
+            return self.position
+        bp = dd_core.stop_distance(self.velocity, self.spec.acceleration_floors_per_s2)
+        return self.position + self.direction * (bp - 2.0 * dd_core.EPS)
+
     def pending_count(self) -> int:
         return len(self.riders) + len(self.waiting)
 
+    def boarding_of(self, p: Passenger) -> float:
+        return p.boarding_s if p.boarding_s is not None else self.spec.boarding_time_s.mean
+
     def queued_stops(self) -> list[int]:
         """Distinct floors the car still has to visit (for display)."""
-        floors = {p.request.target for p in self.riders} | {p.request.src for p in self.waiting}
-        floors |= {p.request.target for p in self.waiting}
+        floors = {p.request.dst for p in self.riders} | {p.request.src for p in self.waiting}
+        floors |= {p.request.dst for p in self.waiting}
         return sorted(floors)
 
     def route_lists(self) -> tuple[list[list], list[list]]:
-        """Riders ``[target, rid]`` and waiting ``[src, target, rid]`` for dd_core."""
-        riders = [[p.request.target, p.rid] for p in self.riders]
-        waiting = [[p.request.src, p.request.target, p.rid] for p in self.waiting]
+        """Riders ``[dst, rid]`` and waiting ``[src, dst, rid]`` for dd_core."""
+        riders = [[p.request.dst, p.rid] for p in self.riders]
+        waiting = [[p.request.src, p.request.dst, p.rid] for p in self.waiting]
         return riders, waiting
 
-    def _service_time(self, n_alight: int, n_board: int) -> float:
-        s = self.spec
-        return s.door_open_time + s.passenger_transfer_time * (n_alight + n_board) + s.door_close_time
-
     def snapshot(self) -> dict:
-        """Wire-format state consumed by allocators (locally or on the ESP32)."""
-        riders = [p.request.target for p in self.riders]
-        waiting = [[p.request.src, p.request.target] for p in self.waiting]
+        """Rich wire-format state (``dd_core`` / ESP32 firmware format)."""
+        riders = [p.request.dst for p in self.riders]
+        waiting = [[p.request.src, p.request.dst] for p in self.waiting]
         busy = 0.0
-        moving = False
         s = self.spec
         ph = self.phase
-        if ph == ElevatorPhase.STARTING:
-            moving, busy = True, self.timer          # remaining accel; decel added by estimator
-        elif ph == ElevatorPhase.MOVING:
-            moving = True
-        elif ph == ElevatorPhase.STOPPING:
-            busy = self.timer                        # stop at `pos` is served next
-        elif ph == ElevatorPhase.DOORS_OPENING and self._plan is not None:
+        if ph == ElevatorPhase.DOORS_OPENING and self._plan is not None:
             # report the lists as they will be once the planned transfer happens
             alight, board, _ = self._plan
-            riders = [p.request.target for p in self.riders if p not in alight] + \
-                     [p.request.target for p in board]
-            waiting = [[p.request.src, p.request.target] for p in self.waiting if p not in board]
-            busy = self.timer + s.passenger_transfer_time * (len(alight) + len(board)) + s.door_close_time
+            riders = [p.request.dst for p in self.riders if p not in alight] + [p.request.dst for p in board]
+            waiting = [[p.request.src, p.request.dst] for p in self.waiting if p not in board]
+            busy = self.timer + sum(self.boarding_of(p) for p in alight + board) + s.door_close_s
         elif ph == ElevatorPhase.DOORS_OPEN:
-            busy = self.timer + s.door_close_time
+            busy = self.timer + s.door_close_s
         elif ph == ElevatorPhase.DOORS_CLOSING:
             busy = self.timer
         return {
             "id": self.elevator_id,
-            "pos": round(self.position, 6),
+            "pos": round(self.position, 9),
             "dir": self.direction,
-            "moving": moving,
-            "busy": round(busy, 6),
-            "cap": s.capacity,
+            "moving": self.is_moving,
+            "v": round(self.velocity, 9),
+            "busy": round(busy, 9),
+            "cap": self.capacity,
             "riders": riders,
             "waiting": waiting,
+            "phys": s.physics(),
             # local-only fault flag (stripped by remote bridges before hitting the wire)
             "obstructed": self.door_obstructed,
         }
 
+    def planned_queue(self) -> list[int]:
+        """Ordered stop floors (``ElevatorState.queue``): first = next stop."""
+        snap = self.snapshot()
+        if hasattr(self.policy, "queue"):
+            return self.policy.queue(self, snap)
+        return []
+
+    def contract_state(self, now: float) -> dict:
+        """``ElevatorState`` message (Section 8) for this car at time ``now``."""
+        return {"elevator_id": self.name, "time_s": round(max(0.0, now), 6), "floor": self.last_floor,
+                "queue": self.planned_queue(), "persons": len(self.riders),
+                "load_kg": self.weight_load_kg()}
+
     # ------------------------------------------------------------- sensors
     def current_speed(self) -> float:
-        """Signed car speed in floors/s as an encoder would report it.
-
-        The kinematic model lumps acceleration into the STARTING / STOPPING
-        dwell; the sensor shows that dwell as a linear ramp so the telemetry
-        has a realistic profile.  Positive = up.
-        """
-        v = self.spec.speed_floors_per_sec
-        half = self.spec.accel_decel_delay / 2.0
-        if self.phase == ElevatorPhase.MOVING:
-            frac = 1.0
-        elif self.phase == ElevatorPhase.STARTING and half > _TOL:
-            frac = 1.0 - self.timer / half
-        elif self.phase == ElevatorPhase.STOPPING and half > _TOL:
-            frac = self.timer / half
-        else:
-            frac = 0.0
-        return round(self.direction * v * max(0.0, min(1.0, frac)), 3)
+        """Signed car speed in floors/s as an encoder would report it (+ = up)."""
+        return round(self.direction * self.velocity, 3) if self.is_moving else 0.0
 
     def weight_load_kg(self) -> float:
         return round(sum(p.weight_kg or PASSENGER_KG_MEAN for p in self.riders), 1)
@@ -170,12 +220,12 @@ class Elevator:
     def sensors(self) -> dict:
         """One sample of every simulated cabin sensor plus derived alerts."""
         speed = self.current_speed()
-        vmax = self.spec.speed_floors_per_sec or 1.0
+        vmax = self.spec.max_speed_floors_per_s or 1.0
         doors_moving = self.phase in (ElevatorPhase.DOORS_OPENING, ElevatorPhase.DOORS_CLOSING)
         vib = VIB_IDLE + VIB_PER_SPEED * abs(speed) / vmax + (VIB_DOORS if doors_moving else 0.0)
         vib = max(0.0, vib + self._vib_rng.gauss(0.0, VIB_NOISE))
         kg = self.weight_load_kg()
-        rated = self.spec.capacity * RATED_KG_PER_PERSON
+        rated = self.spec.max_weight_kg
         alerts = []
         if self.door_obstructed:
             alerts.append("DOOR_OBSTRUCTED")
@@ -197,27 +247,33 @@ class Elevator:
         """Rich state for the GUI."""
         return {
             "id": self.elevator_id,
+            "name": self.name,
             "pos": round(self.position, 3),
             "dir": self.direction,
             "phase": self.phase.value,
             "door": self.phase.door_state,
             "load": self.load,
-            "capacity": self.spec.capacity,
+            "capacity": self.capacity,
+            "floors": list(self.floors),
             "target": self.target,
             "stops": self.queued_stops(),
-            "riders": [p.request.target for p in self.riders],
-            "waiting": [[p.request.src, p.request.target] for p in self.waiting],
+            "riders": [p.request.dst for p in self.riders],
+            "waiting": [[p.request.src, p.request.dst] for p in self.waiting],
             "floors_travelled": round(self.floors_travelled, 1),
             "stops_made": self.stops_made,
             "sensors": self.sensors(),
         }
 
     # ------------------------------------------------------------ commands
+    def serves(self, *floors: int) -> bool:
+        return all(f in self.floors for f in floors)
+
     def assign(self, passenger: Passenger) -> None:
         r = passenger.request
-        if not (self.min_floor <= r.src <= self.max_floor and self.min_floor <= r.target <= self.max_floor):
-            raise ValueError(f"request {r.request_id} outside building floors")
+        if not self.serves(r.src, r.dst):
+            raise ValueError(f"request {r.request_id}: elevator {self.name} does not stop at {r.src} and {r.dst}")
         passenger.elevator_id = self.elevator_id
+        passenger.elevator_name = self.name
         if passenger.weight_kg is None:
             passenger.weight_kg = passenger_weight(passenger.rid)
         self.waiting.append(passenger)
@@ -244,8 +300,8 @@ class Elevator:
                 if not self._decide(t_here, sink):
                     break
                 continue
-            if self.phase == ElevatorPhase.MOVING:
-                remaining = self._move(remaining)
+            if self.is_moving:
+                remaining = self._move(remaining, t_here, sink)
                 continue
             used = min(remaining, self.timer)
             self.timer -= used
@@ -281,40 +337,39 @@ class Elevator:
             return False
         floor, d = nxt
         self.target = floor
-        if abs(floor - self.position) <= _TOL:
-            self.direction = d
-            return self._arrive(t_here, sink)
         self.direction = d
+        if abs(floor - self.position) <= _TOL:
+            return self._arrive(t_here, sink)
+        self.direction = 1 if floor > self.position else -1
+        self.velocity = 0.0
         self.phase = ElevatorPhase.STARTING
-        self.timer = self.spec.accel_decel_delay / 2.0
-        if self.timer <= _TOL:
-            self.phase = ElevatorPhase.MOVING
         return True
 
-    def _move(self, remaining: float) -> float:
+    def _move(self, remaining: float, t_here: float, sink: Optional[EventSink]) -> float:
         nxt = self.policy.next_stop(self, moving=True)
         if nxt is not None:
             f = nxt[0]
-            if (f - self.position) * self.direction > _TOL:
+            # only floors ahead of the braking point can still be served on this run
+            if (f - self.route_position) * self.direction > -_TOL and (f - self.position) * self.direction > -_TOL:
                 self.target = f
-        if self.target is None or (self.target - self.position) * self.direction <= _TOL:
-            # nothing reachable ahead: brake at the next floor in the travel direction
-            if self.direction > 0:
-                nxt_floor = math.floor(self.position + _TOL) + 1
-            else:
-                nxt_floor = math.ceil(self.position - _TOL) - 1
-            self.target = max(self.min_floor, min(self.max_floor, nxt_floor))
+        if self.target is None:                       # defensive: should not happen
+            self.target = self.current_floor
         dist = abs(self.target - self.position)
-        reach = self.spec.speed_floors_per_sec * remaining
-        if reach + _TOL >= dist:
+        s = self.spec
+        prof = MotionProfile(dist, self.velocity, s.max_speed_floors_per_s, s.acceleration_floors_per_s2)
+        if prof.duration <= remaining + _TOL:
             self.position = float(self.target)
+            self.velocity = 0.0
             self.floors_travelled += dist
-            remaining -= dist / self.spec.speed_floors_per_sec
-            self.phase = ElevatorPhase.STOPPING
-            self.timer = self.spec.accel_decel_delay / 2.0
-            return max(remaining, 0.0)
-        self.position += self.direction * reach
-        self.floors_travelled += reach
+            remaining = max(0.0, remaining - prof.duration)
+            self.phase = ElevatorPhase.IDLE
+            self._arrive(t_here + prof.duration, sink)
+            return remaining
+        covered, v, phase = prof.at(remaining)
+        self.position += self.direction * covered
+        self.velocity = v
+        self.phase = phase
+        self.floors_travelled += covered
         return 0.0
 
     def _arrive(self, t_here: float, sink: Optional[EventSink]) -> bool:
@@ -322,6 +377,7 @@ class Elevator:
         (or go back to IDLE if there is nobody to serve here)."""
         floor = self.current_floor
         self.position = float(floor)
+        self.velocity = 0.0
         alight, board, new_dir = self.policy.plan_service(self, floor)
         if not alight and not board:
             self.phase = ElevatorPhase.IDLE
@@ -331,56 +387,51 @@ class Elevator:
             return False
         self._plan = (alight, board, new_dir)
         self.phase = ElevatorPhase.DOORS_OPENING
-        self.timer = self.spec.door_open_time
+        self.timer = self.spec.door_open_s
         if self.timer <= _TOL:
             self._finish_phase(t_here, sink)
         return True
 
     def _finish_phase(self, t: float, sink: Optional[EventSink]) -> None:
         s = self.spec
-        if self.phase == ElevatorPhase.STARTING:
-            self.phase = ElevatorPhase.MOVING
-        elif self.phase == ElevatorPhase.STOPPING:
-            self.phase = ElevatorPhase.IDLE
-            self._arrive(t, sink)
-        elif self.phase == ElevatorPhase.DOORS_OPENING:
+        if self.phase == ElevatorPhase.DOORS_OPENING:
             self._transfer(t, sink)
             self.phase = ElevatorPhase.DOORS_OPEN
-            self.timer = s.passenger_transfer_time * self._last_transfers
+            self.timer = self._dwell
             if self.timer <= _TOL:
                 self._finish_phase(t, sink)
         elif self.phase == ElevatorPhase.DOORS_OPEN:
             self.phase = ElevatorPhase.DOORS_CLOSING
-            self.timer = s.door_close_time
+            self.timer = s.door_close_s
             if self.timer <= _TOL:
                 self._finish_phase(t, sink)
         elif self.phase == ElevatorPhase.DOORS_CLOSING:
             self.phase = ElevatorPhase.IDLE
 
     def _transfer(self, t_open: float, sink: Optional[EventSink]) -> None:
-        """Doors are open: move passengers and emit stop events."""
+        """Doors are fully open: passengers leave and enter; events are
+        stamped with the door-open time (CONTRACT.md Section 12)."""
         assert self._plan is not None
-        alight, board, new_dir = self._plan
-        self._plan = None
         floor = self.current_floor
-        tr = self.spec.passenger_transfer_time
-        t_alighted = t_open + tr * len(alight)
+        # re-plan now: a passenger assigned while the doors were opening boards too
+        alight, board, new_dir = self.policy.plan_service(self, floor)
+        self._plan = None
         for p in alight:
             self.riders.remove(p)
-            p.dropoff_time = t_alighted
+            p.dropoff_time = t_open
             if sink:
-                sink(StopEvent(t_alighted, self.elevator_id, floor, StopAction.DROPOFF,
+                sink(StopEvent(t_open, self.elevator_id, floor, StopAction.DROPOFF,
                                p.rid, round(p.wait_time or 0.0, 3), round(p.total_time or 0.0, 3)))
-        for i, p in enumerate(board):
+        for p in board:
             self.waiting.remove(p)
             self.riders.append(p)
-            p.pickup_time = t_alighted + tr * (i + 1)
+            p.pickup_time = t_open
             if sink:
-                sink(StopEvent(p.pickup_time, self.elevator_id, floor, StopAction.PICKUP,
+                sink(StopEvent(t_open, self.elevator_id, floor, StopAction.PICKUP,
                                p.rid, round(p.wait_time or 0.0, 3), None))
-        if len(self.riders) > self.spec.capacity:  # invariant - should never trigger
-            raise RuntimeError(f"elevator {self.elevator_id} over capacity")
+        if len(self.riders) > self.capacity:  # invariant - should never trigger
+            raise RuntimeError(f"elevator {self.name} over capacity")
         self.max_load_seen = max(self.max_load_seen, len(self.riders))
+        self._dwell = sum(self.boarding_of(p) for p in alight + board)
         self.direction = new_dir
         self.stops_made += 1
-        self._last_transfers = len(alight) + len(board)

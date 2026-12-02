@@ -41,26 +41,36 @@ class StopAction(str, Enum):
 
 @dataclass(frozen=True)
 class CallRequest:
-    """A destination-dispatch hall call: at ``time`` a passenger on ``src``
-    keys in ``target``."""
+    """A contract ``Request`` (Section 9): at ``time_s`` one passenger on
+    ``src`` keys in destination ``dst``."""
 
-    request_id: int
-    time: float
+    request_id: str
+    time_s: float
     src: int
-    target: int
+    dst: int
 
     def __post_init__(self) -> None:
-        if self.src == self.target:
-            raise ValueError(f"request {self.request_id}: src == target ({self.src})")
-        if self.time < 0:
+        if not isinstance(self.request_id, str) or not self.request_id:
+            raise ValueError(f"request_id must be a non-empty string, got {self.request_id!r}")
+        if self.src == self.dst:
+            raise ValueError(f"request {self.request_id}: src == dst ({self.src})")
+        if self.time_s < 0:
             raise ValueError(f"request {self.request_id}: negative time")
 
     @property
     def direction(self) -> Direction:
-        return Direction.UP if self.target > self.src else Direction.DOWN
+        return Direction.UP if self.dst > self.src else Direction.DOWN
+
+    def to_contract(self) -> dict:
+        return {"request_id": self.request_id, "time_s": self.time_s, "src": self.src, "dst": self.dst}
+
+    @classmethod
+    def from_contract(cls, d: dict) -> "CallRequest":
+        return cls(str(d["request_id"]), float(d["time_s"]), int(d["src"]), int(d["dst"]))
 
     def to_wire(self) -> dict:
-        return {"id": self.request_id, "time": self.time, "src": self.src, "target": self.target}
+        """ESP32 firmware request block."""
+        return {"id": self.request_id, "src": self.src, "dst": self.dst}
 
 
 @dataclass
@@ -68,25 +78,30 @@ class Passenger:
     """Lifecycle record of one request inside the simulation."""
 
     request: CallRequest
+    #: index of the assigned car (-1 = unassigned)
     elevator_id: int = -1
+    #: contract id of the assigned car (e.g. ``"E1"``)
+    elevator_name: str = ""
     assign_time: Optional[float] = None
     pickup_time: Optional[float] = None
     dropoff_time: Optional[float] = None
     predicted_arrival: Optional[float] = None
+    #: seeded boarding (= alighting) time of this passenger, seconds
+    boarding_s: Optional[float] = None
     #: simulated body mass, drawn once per passenger (feeds the cabin load cell)
     weight_kg: Optional[float] = None
 
     @property
-    def rid(self) -> int:
+    def rid(self) -> str:
         return self.request.request_id
 
     @property
     def wait_time(self) -> Optional[float]:
-        return None if self.pickup_time is None else self.pickup_time - self.request.time
+        return None if self.pickup_time is None else self.pickup_time - self.request.time_s
 
     @property
     def total_time(self) -> Optional[float]:
-        return None if self.dropoff_time is None else self.dropoff_time - self.request.time
+        return None if self.dropoff_time is None else self.dropoff_time - self.request.time_s
 
     @property
     def ride_time(self) -> Optional[float]:
@@ -97,13 +112,13 @@ class Passenger:
 
 @dataclass(frozen=True)
 class StopEvent:
-    """One line of the stop-by-stop output log."""
+    """A passenger boarded (PICKUP) or left (DROPOFF) when the doors opened."""
 
     timestamp: float
     elevator_id: int
     floor: int
     action: StopAction
-    request_id: int
+    request_id: str
     wait_time: float
     total_time: Optional[float] = None
 

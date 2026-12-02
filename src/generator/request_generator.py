@@ -1,76 +1,90 @@
-"""Time-based request format + realistic traffic generator.
+"""Standalone request generator -> contract ``requests.csv`` (Section 11).
 
-Request file format
--------------------
-CSV (header required)::
+Reads any contract ``SimulationConfig`` and writes UTF-8 CSV with the exact
+header ``request_id,time_s,src,dst``, rows sorted by ``time_s`` (unique
+times, so the ``request_id`` tie-break never matters), ids ``R1, R2, ...``.
+It depends only on the shared contract/config code.
 
-    time,src,target
-    0.0,0,12
-    3.7,0,5
+Every generated request is valid (rule 6): ``src != dst`` and at least one
+elevator stops at both floors - candidates that fail are redrawn.
 
-JSON::
+Hints used from the config
+--------------------------
+* ``seed``                         - the random stream (same seed, same file);
+* ``building.metadata.lobby_floor`` - origin/destination of lobby trips;
+* ``building.metadata.building_type`` - default traffic profile
+  (office -> up_peak, residential -> down_peak, mixed -> lunch,
+  hotel/hospital -> uniform);
+* ``building.metadata.occupants``  - default arrival rate (1 % per minute).
 
-    [{"time": 0.0, "src": 0, "target": 12}, ...]
-
-``time`` is seconds from simulation start (float, non-decreasing in
-generated files, any order accepted when reading); ``src``/``target`` are
-integer floors within ``[min_floor, max_floor]`` with ``src != target``.
-Request ids are assigned by row order (0, 1, 2, ...).
-
-Traffic profiles (Poisson arrivals, rate = ``arrival_rate_per_min``)
----------------------------------------------------------------------
+Traffic profiles (Poisson arrivals)
+-----------------------------------
 * ``uniform``   - origin and destination uniformly random.
-* ``up_peak``   - morning rush: 85 % lobby -> upper floors, 10 % inter-floor,
-                  5 % upper -> lobby.
+* ``up_peak``   - morning rush: 85 % lobby -> other floors, 10 % inter-floor,
+                  5 % back to the lobby.
 * ``down_peak`` - evening rush: mirror image of up-peak.
-* ``lunch``     - ``lunch_lobby_share`` of trips touch the lobby (half going
-                  down to it, half coming back up), the rest are inter-floor.
+* ``lunch``     - ``lunch_share`` of trips touch the lobby (half each way),
+                  the rest are inter-floor.
 
 Usage::
 
-    python -m src.generator.request_generator --config data/sim_config.json \
-        --profile lunch --out data/requests.csv
-    python -m src.generator.request_generator --all     # every profile
+    python -m src.generator.request_generator --config data/example.config.json \\
+        --output requests.csv [--profile lunch] [--count 200 | --duration 1800] [--rate 12]
 """
 from __future__ import annotations
 
 import argparse
-import csv
-import json
 import random
+import sys
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Optional, Union
 
-from ..core.config import TRAFFIC_PROFILES, SimConfig
+from ..core.config import (TRAFFIC_PROFILES, SimulationConfig, default_profile, default_rate)
+from ..core.contract import ContractError, read_requests_csv, safe_console, write_requests_csv
 from ..core.models import CallRequest
+
+#: draws per request before giving up on finding a served origin/destination pair
+MAX_REDRAWS = 1000
 
 
 class RequestGenerator:
-    def __init__(self, cfg: SimConfig, profile: Optional[str] = None, seed: Optional[int] = None,
-                 rate_per_min: Optional[float] = None, duration_sec: Optional[float] = None) -> None:
-        self.cfg = cfg
-        self.profile = profile or cfg.traffic.profile
+    def __init__(self, config: SimulationConfig, profile: Optional[str] = None, seed: Optional[int] = None,
+                 rate_per_min: Optional[float] = None, duration_sec: Optional[float] = 1800.0,
+                 count: Optional[int] = None, lunch_share: float = 0.5) -> None:
+        if not isinstance(config, SimulationConfig):        # accept the runtime wrapper too
+            config = config.contract
+        self.config = config
+        b = config.building
+        self.profile = profile or default_profile(b)
         if self.profile not in TRAFFIC_PROFILES:
             raise ValueError(f"unknown profile '{self.profile}', choose from {TRAFFIC_PROFILES}")
-        self.rate_per_min = rate_per_min or cfg.traffic.arrival_rate_per_min
-        self.duration = duration_sec or cfg.simulation.duration_sec
-        self.rng = random.Random(cfg.simulation.random_seed if seed is None else seed)
-        b = cfg.building
-        self.lobby = b.lobby_floor
-        self.floors = list(range(b.min_floor, b.max_floor + 1))
-        self.upper = [f for f in self.floors if f != self.lobby]
+        self.rate_per_min = rate_per_min or default_rate(b)
+        if self.rate_per_min <= 0:
+            raise ValueError("rate must be > 0")
+        self.count = count
+        self.duration = None if count is not None else duration_sec
+        if self.count is None and not self.duration:
+            raise ValueError("give a positive duration or a request count")
+        self.lunch_share = lunch_share
+        self.seed = config.seed if seed is None else seed
+        self.rng = random.Random(self.seed)
+        self.floors = b.served_floors()
+        if len(self.floors) < 2:
+            raise ContractError("the building needs at least two served floors to generate requests")
+        lobby = b.lobby_floor
+        self.lobby = lobby if lobby in self.floors else self.floors[0]
+        self.others = [f for f in self.floors if f != self.lobby]
 
     # ----------------------------------------------------------- sampling
     def _random_pair(self) -> tuple[int, int]:
         src = self.rng.choice(self.floors)
-        target = self.rng.choice([f for f in self.floors if f != src])
-        return src, target
+        return src, self.rng.choice([f for f in self.floors if f != src])
 
     def _interfloor(self) -> tuple[int, int]:
-        if len(self.upper) < 2:
+        if len(self.others) < 2:
             return self._random_pair()
-        src = self.rng.choice(self.upper)
-        return src, self.rng.choice([f for f in self.upper if f != src])
+        src = self.rng.choice(self.others)
+        return src, self.rng.choice([f for f in self.others if f != src])
 
     def _od_pair(self) -> tuple[int, int]:
         u = self.rng.random()
@@ -78,87 +92,85 @@ class RequestGenerator:
             return self._random_pair()
         if self.profile == "up_peak":
             if u < 0.85:
-                return self.lobby, self.rng.choice(self.upper)
+                return self.lobby, self.rng.choice(self.others)
             if u < 0.95:
                 return self._interfloor()
-            return self.rng.choice(self.upper), self.lobby
+            return self.rng.choice(self.others), self.lobby
         if self.profile == "down_peak":
             if u < 0.85:
-                return self.rng.choice(self.upper), self.lobby
+                return self.rng.choice(self.others), self.lobby
             if u < 0.95:
                 return self._interfloor()
-            return self.lobby, self.rng.choice(self.upper)
-        # lunch
-        share = self.cfg.traffic.lunch_lobby_share
-        if u < share / 2:
-            return self.rng.choice(self.upper), self.lobby
-        if u < share:
-            return self.lobby, self.rng.choice(self.upper)
+            return self.lobby, self.rng.choice(self.others)
+        if u < self.lunch_share / 2:
+            return self.rng.choice(self.others), self.lobby
+        if u < self.lunch_share:
+            return self.lobby, self.rng.choice(self.others)
         return self._interfloor()
+
+    def _valid_pair(self) -> tuple[int, int]:
+        for _ in range(MAX_REDRAWS):
+            src, dst = self._od_pair()
+            if src != dst and self.config.serving(src, dst):
+                return src, dst
+        raise ContractError("could not draw a request served by any elevator; check the elevator floors")
 
     def generate(self) -> list[CallRequest]:
         lam = self.rate_per_min / 60.0
         t = 0.0
+        last = -1.0
         out: list[CallRequest] = []
-        while True:
+        while self.count is None or len(out) < self.count:
             t += self.rng.expovariate(lam)
-            if t >= self.duration:
+            if self.duration is not None and t >= self.duration:
                 break
-            src, target = self._od_pair()
-            out.append(CallRequest(len(out), round(t, 2), src, target))
+            ts = max(round(t, 2), round(last + 0.01, 2))      # unique, ascending times
+            last = ts
+            src, dst = self._valid_pair()
+            out.append(CallRequest(f"R{len(out) + 1}", ts, src, dst))
         return out
 
 
 # ------------------------------------------------------------------ file io
-def write_requests(requests: Iterable[CallRequest], path: str | Path) -> Path:
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    reqs = list(requests)
-    if path.suffix.lower() == ".json":
-        path.write_text(json.dumps([{"time": r.time, "src": r.src, "target": r.target} for r in reqs], indent=1),
-                        encoding="utf-8")
-    else:
-        with path.open("w", newline="", encoding="utf-8") as fh:
-            w = csv.writer(fh)
-            w.writerow(["time", "src", "target"])
-            for r in reqs:
-                w.writerow([f"{r.time:.2f}", r.src, r.target])
-    return path
+def write_requests(requests, path: Union[str, Path]) -> Path:
+    return write_requests_csv([r.to_contract() for r in requests], path)
 
 
-def read_requests(path: str | Path) -> list[CallRequest]:
-    path = Path(path)
-    if path.suffix.lower() == ".json":
-        rows = json.loads(path.read_text(encoding="utf-8"))
-    else:
-        with path.open(newline="", encoding="utf-8") as fh:
-            reader = csv.DictReader(fh)
-            missing = {"time", "src", "target"} - set(reader.fieldnames or [])
-            if missing:
-                raise ValueError(f"{path}: missing column(s) {sorted(missing)}")
-            rows = list(reader)
-    return [CallRequest(i, float(r["time"]), int(r["src"]), int(r["target"])) for i, r in enumerate(rows)]
+def read_requests(path: Union[str, Path], config: Optional[SimulationConfig] = None) -> list[CallRequest]:
+    """Read a contract ``requests.csv``; with ``config``, also enforce rule 6."""
+    rows = read_requests_csv(path)
+    if config is not None:
+        for r in rows:
+            config.check_request(r)
+    return [CallRequest.from_contract(r) for r in rows]
 
 
-def main(argv: Optional[list[str]] = None) -> None:
-    ap = argparse.ArgumentParser(description="Generate destination-dispatch traffic")
-    ap.add_argument("--config", default="data/sim_config.json")
-    ap.add_argument("--profile", choices=TRAFFIC_PROFILES)
-    ap.add_argument("--rate", type=float, help="arrivals per minute (overrides config)")
-    ap.add_argument("--duration", type=float, help="seconds (overrides config)")
-    ap.add_argument("--seed", type=int)
-    ap.add_argument("--out", help="output .csv or .json (default from config)")
-    ap.add_argument("--all", action="store_true", help="write data/requests_<profile>.csv for every profile")
+def main(argv: Optional[list[str]] = None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m src.generator.request_generator",
+                                 description="Generate a contract requests.csv from a SimulationConfig")
+    ap.add_argument("--config", required=True, help="contract SimulationConfig JSON")
+    ap.add_argument("--output", "--out", dest="output", required=True, help="requests.csv to write")
+    ap.add_argument("--profile", choices=TRAFFIC_PROFILES, help="default: from metadata.building_type")
+    ap.add_argument("--count", type=int, help="number of requests (instead of --duration)")
+    ap.add_argument("--duration", type=float, default=1800.0, help="arrival window in seconds")
+    ap.add_argument("--rate", type=float, help="arrivals per minute (default: from metadata.occupants)")
+    ap.add_argument("--seed", type=int, help="override the config seed")
+    ap.add_argument("--lunch-share", type=float, default=0.5)
     a = ap.parse_args(argv)
-    cfg = SimConfig.load(a.config)
-    profiles = TRAFFIC_PROFILES if a.all else [a.profile or cfg.traffic.profile]
-    for prof in profiles:
-        gen = RequestGenerator(cfg, prof, a.seed, a.rate, a.duration)
+    safe_console()
+    try:
+        cfg = SimulationConfig.load(a.config)
+        if a.count is not None and a.count < 1:
+            raise ValueError("--count must be >= 1")
+        gen = RequestGenerator(cfg, a.profile, a.seed, a.rate, a.duration, a.count, a.lunch_share)
         reqs = gen.generate()
-        out = (f"data/requests_{prof}.csv" if a.all else (a.out or cfg.output.requests_csv))
-        write_requests(reqs, out)
-        print(f"{prof:10s} -> {out}  ({len(reqs)} requests)")
+        path = write_requests(reqs, a.output)
+    except (ContractError, ValueError) as exc:
+        print(f"generator: {exc}", file=sys.stderr)
+        return 2
+    print(f"{gen.profile} @ {gen.rate_per_min}/min, seed {gen.seed}: {len(reqs)} requests -> {path}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

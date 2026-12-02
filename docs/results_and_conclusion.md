@@ -9,33 +9,38 @@
 
 | Item | Value |
 |---|---|
-| Building | floors 0–19 (lobby 0), 4 cars |
-| Car | capacity 12, 1 floor/s, doors 2 s + 2 s, 1 s per passenger transfer, 2 s accel+decel per trip |
-| Traffic | Poisson arrivals, 12 calls/min, 30 min, then drained until every passenger is delivered |
+| Configuration | `data/sim_config.json`, a CONTRACT.md `SimulationConfig` (seed 42) |
+| Building | floors −2…19 (lobby 0), 4 cars |
+| Cars E1–E3 | all floors, 12 persons, 1 floor/s max, 0.5 floors/s² (accelerate, cruise, decelerate), doors 2 s + 2 s, boarding N(1.0, 0.25) s clamped at 0.3 s |
+| Car E4 (express) | floors 0 and 10–19 only, 20 persons, 1.6 floors/s, 0.6 floors/s², doors 1.8 s + 2.2 s, boarding N(1.0, 0.2) s |
+| Traffic | Poisson arrivals, 12 calls/min, 30 min, then drained until every passenger is delivered; only requests some car can serve |
 | Profiles | uniform, up-peak (85 % from lobby), down-peak (85 % to lobby), lunch (50 % lobby trips) |
 | Repetitions | 3 seeds per (profile, algorithm). Tables show the mean |
-| Simulation step | 50 ms |
-| Metrics | wait = pickup − call; ride = arrival − pickup; **total = arrival − call** (objective) |
+| Allocation path | every algorithm through the contract interface (`ElevatorState` + `Request` → `Response`) |
+| Metrics | from `output.csv`: wait = PICKUP − ASSIGN; ride = DROPOFF − PICKUP; **total = DROPOFF − ASSIGN** (objective) |
+
+Results do not depend on the 50 ms GUI tick: calls are dispatched at their exact time and the
+kinematics are integrated analytically.
 
 ## 2. Benchmark across traffic profiles (12 calls/min)
 
 | Profile | Algorithm | Avg wait (s) | P95 wait (s) | Avg ride (s) | **Avg total (s)** | P95 total (s) | Stops | Floors travelled |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| uniform | **DD** | 25.0 | **58.5** | **18.0** | **43.0** | **82.0** | **611** | 2 793 |
-| uniform | SCAN | **23.3** | 63.3 | 24.9 | 48.2 | 101.6 | 632 | **2 110** |
-| uniform | FCFS | 344.2 | 654.1 | 13.8 | 358.0 | 668.7 | 710 | 4 846 |
-| up-peak | **DD** | 18.0 | **37.5** | **23.0** | **41.0** | **68.0** | **494** | 3 287 |
-| up-peak | SCAN | **15.8** | 48.6 | 40.7 | 56.5 | 117.1 | 504 | **1 902** |
-| up-peak | FCFS | 575.7 | 1 068.0 | 16.3 | 591.9 | 1 082.5 | 718 | 6 590 |
-| down-peak | **DD** | 21.3 | **46.1** | **22.1** | **43.4** | **77.1** | 499 | 3 460 |
-| down-peak | SCAN | **20.7** | 55.0 | 32.4 | 53.0 | 109.0 | **496** | **2 491** |
-| down-peak | FCFS | 586.9 | 1 070.0 | 16.3 | 603.2 | 1 086.2 | 718 | 6 661 |
-| lunch | **DD** | 23.2 | **54.3** | **19.5** | **42.7** | **77.6** | **584** | 2 909 |
-| lunch | SCAN | **20.3** | 59.6 | 26.0 | 46.3 | 103.9 | 596 | **2 285** |
-| lunch | FCFS | 434.4 | 860.7 | 14.9 | 449.4 | 875.7 | 711 | 5 778 |
+| uniform | **DD** | **33.9** | **85.7** | 20.9 | **54.8** | **111.4** | 610 | 2 674 |
+| uniform | SCAN | 36.0 | 122.5 | 31.5 | 67.5 | 169.5 | **587** | **1 917** |
+| uniform | FCFS | 378.4 | 891.5 | **14.3** | 392.7 | 907.9 | 715 | 5 146 |
+| up-peak | **DD** | **16.7** | **41.6** | 20.5 | **37.2** | **65.3** | 522 | 3 413 |
+| up-peak | SCAN | 19.8 | 72.0 | 35.8 | 55.6 | 120.2 | **489** | **2 051** |
+| up-peak | FCFS | 416.8 | 848.9 | **14.8** | 431.5 | 862.1 | 707 | 6 155 |
+| down-peak | **DD** | **22.5** | **52.9** | 18.7 | **41.1** | **75.8** | 517 | 3 550 |
+| down-peak | SCAN | 23.8 | 73.5 | 25.5 | 49.3 | 106.5 | **484** | **2 645** |
+| down-peak | FCFS | 418.4 | 853.9 | **14.8** | 433.2 | 870.7 | 705 | 6 181 |
+| lunch | **DD** | **26.2** | **66.6** | 18.9 | **45.0** | **91.9** | 565 | 3 166 |
+| lunch | SCAN | 28.1 | 95.5 | 27.3 | 55.5 | 139.4 | **560** | **2 193** |
+| lunch | FCFS | 354.7 | 715.8 | **14.5** | 369.1 | 727.8 | 680 | 5 466 |
 
 FCFS has the shortest *ride* because nobody shares the car. That is not a win: its
-average **total** time is 8–14× worse because its queues explode.
+average **total** time is 7–12× worse because its queues explode.
 
 ![Average total time by profile](results/avg_total_by_profile.png)
 ![Average waiting time by profile](results/avg_wait_by_profile.png)
@@ -44,10 +49,10 @@ average **total** time is 8–14× worse because its queues explode.
 
 | Profile | Avg total vs SCAN | Avg total vs FCFS | P95 wait vs SCAN | Avg wait vs SCAN | Floors travelled vs SCAN |
 |---|---:|---:|---:|---:|---:|
-| uniform | **−10.7 %** | −88.0 % | −7.6 % | +1.7 s | +32 % |
-| up-peak | **−27.5 %** | −93.1 % | −22.9 % | +2.2 s | +73 % |
-| down-peak | **−18.2 %** | −92.8 % | −16.3 % | +0.6 s | +39 % |
-| lunch | **−7.7 %** | −90.5 % | −8.8 % | +3.0 s | +27 % |
+| uniform | **-18.8 %** | -86.0 % | -30.0 % | -2.1 s | +39 % |
+| up-peak | **-33.0 %** | -91.4 % | -42.2 % | -3.1 s | +66 % |
+| down-peak | **-16.6 %** | -90.5 % | -28.0 % | -1.3 s | +34 % |
+| lunch | **-18.8 %** | -87.8 % | -30.2 % | -2.0 s | +44 % |
 
 ## 3. Load sweep (up-peak, 4 → 20 calls/min)
 
@@ -55,17 +60,17 @@ average **total** time is 8–14× worse because its queues explode.
 
 | Calls/min | DD total (s) | SCAN total (s) | FCFS total (s) |
 |---:|---:|---:|---:|
-| 4 | **31.0** | 37.4 | 32.6 |
-| 6 | **32.3** | 41.0 | 44.7 |
-| 8 | **35.3** | 48.8 | 130.2 |
-| 10 | **38.3** | 52.0 | 364.5 |
-| 12 | **41.0** | 56.5 | 591.9 |
-| 16 | **52.7** | 72.7 | 1 083.5 |
-| 20 | **63.5** | 105.8 | 1 549.7 |
+| 4 | **27.1** | 33.2 | 31.5 |
+| 6 | **28.8** | 37.3 | 40.7 |
+| 8 | **31.1** | 44.3 | 86.8 |
+| 10 | **34.4** | 49.6 | 240.0 |
+| 12 | **37.2** | 55.6 | 431.5 |
+| 16 | **47.5** | 84.5 | 852.9 |
+| 20 | **59.4** | 131.4 | 1 291.0 |
 
-* At light load, FCFS beats SCAN: a dedicated car is fast when cars are free.
-  It saturates between 6 and 8 calls/min.
-* DD is best at every load level. Its advantage over SCAN grows from 6 s to 42 s per
+* At light load (4 calls/min), FCFS beats SCAN: a dedicated car is fast when cars are free.
+  FCFS saturates between 8 and 10 calls/min.
+* DD is best at every load level. Its advantage over SCAN grows from 6 s to 72 s per
   passenger as traffic rises, because grouping by destination matters more when cars are
   busy.
 
@@ -74,7 +79,7 @@ average **total** time is 8–14× worse because its queues explode.
 ### 4.1 Measured in this repository (emulated board)
 
 The real MicroPython firmware module ran under CPython behind a real TCP socket on
-localhost (`tools/esp32_emulator.py`). Scenario: lunch profile, 10 min, 131 calls, local
+localhost (`tools/esp32_emulator.py`). Scenario: lunch profile, 10 min, 126 calls, local
 fallback **disabled**, so every decision came from the firmware. The third row adds
 15 ms of round-trip delay (`--latency-ms 15`) to mimic a typical WiFi link. Source:
 `docs/results/hil_latency.json`, regenerated by `python -m src.benchmark` on a Windows 11
@@ -82,13 +87,14 @@ laptop.
 
 | Path | Avg (ms) | P50 (ms) | P95 (ms) | Max (ms) | Avg total time (s) | Fallbacks |
 |---|---:|---:|---:|---:|---:|---:|
-| Local, in-process | 0.150 | 0.128 | 0.280 | 0.456 | 41.80 | 0 |
-| HTTP → firmware emulator (localhost) | 3.437 | 1.739 | 14.987 | 23.110 | **41.80** | 0 |
-| HTTP → firmware emulator + 15 ms link | 21.616 | 18.060 | 32.464 | 40.539 | **41.80** | 0 |
+| Local, in-process (same exact snapshots) | 0.127 | 0.115 | 0.215 | 0.431 | 41.25 | 0 |
+| HTTP → firmware emulator (localhost) | 4.578 | 1.824 | 22.723 | 26.177 | **41.25** | 0 |
+| HTTP → firmware emulator + 15 ms link | 20.987 | 18.242 | 36.150 | 42.744 | **41.25** | 0 |
 
 * The KPIs are **identical** in all three rows: the remote path made the same decision
-  for every call, even with link delay.
-* Even the slowest call (40.5 ms) is about 25× below one simulated second, and no call
+  for every call, even with link delay (`tests/test_bridge_hil.py` checks the full `output.csv`
+  is byte-identical, including on the contract example with its express car).
+* Even the slowest call (42.7 ms) is far below one simulated second, and no call
   came close to the 1.5 s timeout, so no fallback fired.
 * On Windows, localhost TCP setup dominates the emulator row and varies from run to run:
   two repeats gave an average of 7.2–8.0 ms and a P50 of 2.3–3.2 ms. An earlier run on a
@@ -108,7 +114,7 @@ remote and fallback allocation counts and the board's `max_compute_us`.
 
 1. Flash `esp32/arduino/esp32_allocator` or `esp32/micropython/*` (see `esp32/README.md`)
    and note the board IP printed on the serial console.
-2. Run `python -m src.main run --mode ESP32 --esp32-host <ip> --profile lunch --duration 600`.
+2. Run `python -m src.main --mode ESP32 --esp32-host <ip> --profile lunch --duration 600`.
    Repeat with `--transport BLE`.
 3. Copy `alloc_latency_avg_ms` / `alloc_latency_p95_ms` / `fallbacks` from
    `data/output_summary.json`, and `stats.max_compute_us` from `http://<ip>/health`.
@@ -125,7 +131,7 @@ remote and fallback allocation counts and the board's `max_compute_us`.
 | MicroPython | BLE | _TBD_ | _TBD_ | n/a | _TBD_ | _TBD_ | _TBD_ |
 
 **Analysis checklist.** Is P95 RTT well below one simulation second? The emulator plus a
-15 ms link sits at about 32 ms. Did any timeout trigger a fallback? Does `compute_us`
+15 ms link sits at about 36 ms. Did any timeout trigger a fallback? Does `compute_us`
 grow with queue length, as the O(K·n²) analysis predicts? Over BLE the dashboard has no
 health side channel, so its RTT reading is the latency of the last real allocation.
 
@@ -137,19 +143,18 @@ health side channel, so its RTT reading is the latency of the last real allocati
 list loaded in the live run through FCFS, SCAN and DD on the server. It shows one bar
 chart per KPI (average wait, average total time, total stops, each on its own scale),
 the full KPI table, and DD's change relative to each baseline. The same comparison is
-available on the command line: `python -m src.main compare`.
+available on the command line: `python -m src.main --compare`.
 
 ![Algorithm race in the dashboard (up-peak, 380 calls)](results/dashboard_compare.png)
 
-On the default up-peak traffic (380 calls) the race reports DD −29.0 % average total
-time against SCAN and −93.8 % against FCFS, with 2.6 % / 34.0 % fewer stops. DD's wait is
-5.6 % higher than SCAN's, which is the same trade-off quantified in §2.
+The screenshot was taken before the contract refactor; the comparison it shows is the
+same kind of result quantified in §2.
 
 ### Cabin sensors and fault injection
 
 Each car publishes simulated sensors:
 
-* `current_speed`: signed, floors/s, ramped through the accel/decel dwell.
+* `current_speed`: signed, floors/s, following the contract's accelerate / cruise / decelerate profile.
 * `position`
 * `weight_load_kg`: per-passenger mass ~ N(75, 12) kg, deterministic per request.
 * `vibration_level`: RMS m/s², rises with speed and door motion.
@@ -160,55 +165,57 @@ The derived alerts are `DOOR_OBSTRUCTED`, `OVERLOAD` and `HIGH_VIBRATION`. Press
 
 * The car stops closing its doors, re-opens them if they were closing, and does not
   leave the floor.
-* Every allocator adds a 10⁶ s penalty to that car, so it receives no new calls unless
-  every car is blocked.
-* In ESP32 mode the bridge withholds the blocked car from the board, because the
-  firmware has no fault concept. The wire format is unchanged.
+* The contract's `ElevatorState` has no fault field, so the standalone algorithm infers the
+  fault: a car whose floor and next stop do not change for longer than any normal stop
+  (door times + a full car's boarding + 10 s) is treated as stalled and gets a 10⁶ s
+  penalty, so it receives no new calls unless every candidate is stalled.
+* With exact snapshots (the ESP32 reference path) the fault flag is visible directly and
+  the penalty applies at once; the bridge withholds the blocked car from the board,
+  because the firmware has no fault concept.
 
 Passengers already on board or assigned to the blocked car wait until **Clear** is
-pressed. The screenshot above shows the cost: with car C blocked, the run's average
-total time rose from about 43 s to 55.8 s. Time spent blocked is reported as
-`obstructed_time` in the summary.
+pressed. Time spent blocked is reported as `obstructed_time` in the summary.
 
-### Unified output (Requirement #10)
+### Output file (Requirement #10)
 
-`python -m src.main run` and the dashboard's **Download output CSV** button produce
-`data/unified_simulation_output.csv`, with columns
-`event_type,time,src,target,elevator_id,timestamp,floor,action,request_id,wait_time,total_time`.
-
-* `REQUEST` rows hold the input request list (`time,src,target`) plus the allocated
-  `elevator_id`.
-* `STOP` rows (`PICKUP` / `DROPOFF`) are interleaved by `timestamp`.
-
-Filtering `event_type == REQUEST` reproduces `data/requests.csv`. The earlier outputs
-(`output_log.csv`, `output_requests.csv`, `output_summary.json`) are still written
-unchanged.
+The simulator writes the contract `output.csv` (CONTRACT.md Section 12),
+`request_id,time_s,src,dst,elevator_id,event,floor`, with three rows per request: `ASSIGN` at the
+request time on `src`, `PICKUP` when the doors finish opening at `src`, and `DROPOFF` when they finish
+opening at `dst`. Waiting time is `PICKUP − ASSIGN`, ride time `DROPOFF − PICKUP`, and the objective,
+total time, `DROPOFF − ASSIGN`; every KPI in this report can be recomputed from that file. The KPI summary is written next to it as
+`output_summary.json`.
 
 ## 5. Conclusion and engineering trade-offs
 
 1. **Destination dispatch meets the objective.** DD minimises average total time on every
-   profile and load level. It cuts it by 8–28 % against collective SCAN and by about
-   90 % against FCFS, and it reduces the p95 total time by 19–42 % against SCAN. The
-   largest gain is in up-peak, where grouping lobby passengers by destination cuts the
-   ride time by 44 %.
-2. **It trades a little waiting for a lot of riding.** DD's average wait is 0.6–3.0 s
-   higher than SCAN's, because it sometimes sends a farther car that already stops at
-   your floors rather than the nearest one. Its p95 wait is still lower. If the client's
-   KPI were *waiting time only*, the cost function should weight wait more heavily than
-   ride. The weighted variant is a one-line change in `simulate`.
-3. **Energy versus time.** DD travels 27–73 % more floors than SCAN, because more cars
-   share the lobby work. A production system would add an energy term
+   profile and load level. It cuts it by 17–33 % against collective SCAN and by 86–91 %
+   against FCFS, and it reduces the p95 total time by 29–46 % against SCAN. The largest gain
+   is in up-peak, where grouping lobby passengers by destination cuts the ride time by 43 %.
+2. **It now waits less too.** With the contract's kinematics (slow starts and stops make
+   every extra stop expensive) DD's average wait is 1.3–3.1 s *lower* than SCAN's on every
+   profile, and its p95 wait is 28–42 % lower. If a client's KPI were waiting time only, the
+   cost function could weight wait more heavily than ride; that is a one-line change in
+   `simulate`.
+3. **Energy versus time.** DD travels 34–66 % more floors than SCAN and makes 1–7 % more
+   stops, because more cars share the work. A production system would add an energy term
    (λ · Δfloors) to Δk and tune λ.
 4. **Predictability is a feature.** Because the estimator replays the executed routing
-   rule, DD's arrival-time predictions are within ≈ 5 s on average (`eta_mae`). That is
-   good enough for hall-panel ETAs and roughly 2–3.5× more accurate than the same estimator
-   applied to SCAN's assignments.
+   rule with the same kinematics, DD's arrival-time predictions are within 4.5–8.2 s on
+   average (`eta_mae`); most of the error is the random boarding time the estimator models
+   by its mean. That is about 2–3× more accurate than the same estimator applied to SCAN's
+   assignments.
 5. **The allocator belongs at the edge.** A stateless JSON protocol plus a pure DD core let
    the same logic run on a PC or a low-cost microcontroller, with byte- or test-verified parity
    and a safe local fallback. The protocol overhead is a few milliseconds at most (§4.1), so WiFi or BLE
    latency on real hardware determines whether on-device allocation is viable. Fill in §4.2.
-6. **Limitations.** The decision is greedy, online and irrevocable (no re-assignment).
-   It has no look-ahead on predicted traffic. The car model has no jerk profile and no
-   door re-opening. Arrivals are Poisson with fixed per-profile mixes. Natural extensions:
+6. **Contract interface.** The algorithm sees only `ElevatorState` reports (last floor
+   passed, stop queue, persons): no speed, direction or door state. It infers direction from
+   the queue and keeps its own passenger model, and still matches the results above, which
+   were all produced through that interface.
+7. **Limitations.** The decision is greedy, online and irrevocable (no re-assignment).
+   It has no look-ahead on predicted traffic. The car model has no jerk limit (the contract
+   specifies constant acceleration). Capacity is enforced by persons; `max_weight_kg` only
+   drives the OVERLOAD sensor alert. A passenger whose car arrives full waits for the same
+   car rather than re-requesting. Arrivals are Poisson with fixed per-profile mixes. Natural extensions:
    re-allocation before the passenger has been told their car, traffic-mode detection,
    parking idle cars at the lobby before up-peak, and an energy-weighted cost.

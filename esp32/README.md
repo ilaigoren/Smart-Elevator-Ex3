@@ -48,17 +48,12 @@ If the board cannot join the configured network, it starts its own access point
 
 ## Connect the simulator
 
-`data/sim_config.json`:
-```json
-"simulation": { "allocation_mode": "ESP32", "algorithm": "DD", ... },
-"esp32": { "transport": "HTTP", "host": "192.168.1.50", "port": 80,
-           "timeout_sec": 1.5, "fallback_to_local": true }
-```
-or on the command line:
+The ESP32 link is a runtime setting, not part of the contract config, so it is set on the command
+line (any contract `SimulationConfig` works):
 ```bash
 curl http://192.168.1.50/health
-python -m src.main run --mode ESP32 --esp32-host 192.168.1.50
-python -m src.main run --mode ESP32 --transport BLE      # needs: pip install bleak
+python -m src.main --config data/sim_config.json --mode ESP32 --esp32-host 192.168.1.50
+python -m src.main --mode ESP32 --transport BLE      # needs: pip install bleak
 ESP32_HOST=192.168.1.50 python -m pytest tests/test_bridge_hil.py
 ```
 
@@ -69,14 +64,25 @@ ESP32_HOST=192.168.1.50 python -m pytest tests/test_bridge_hil.py
 | HTTP | `POST /allocate`, JSON body | JSON body. `GET /health` returns status and stats |
 | BLE | write JSON + `\n` to RX `6E400002-…` (chunked to the MTU) | notifications on TX `6E400003-…`, JSON + `\n` |
 
-Payload and response formats are documented in `docs/HLD.md` §4. The board is
-stateless: every request carries the full snapshot of all cars.
+```json
+{"req": {"id": "R1", "src": 0, "dst": 7},
+ "elevators": [{"id": 0, "pos": 0.0, "dir": 0, "moving": false, "v": 0.0, "busy": 0.0, "cap": 13,
+                "riders": [], "waiting": [],
+                "phys": {"vmax": 0.8, "acc": 0.3, "door_open": 2.0, "door_close": 2.5, "board": 1.2}}]}
+```
+→ `{"request_id": "R1", "elevator_id": 0, "costs": [...], "algo": "DD", "compute_us": ...}`
+
+`phys` carries each car's CONTRACT.md Section 7 physics (an optional top-level `params` block is
+the default for cars without one; the older `target` key is still accepted for `dst`). The board
+knows nothing about per-car floor sets, so the PC bridge sends **only the cars that stop at both
+`src` and `dst`**, and `elevator_id` is the car's index. The board is stateless: every request
+carries the full snapshot of those cars.
 
 ## No board? Use the emulator
 
 ```bash
 python tools/esp32_emulator.py --port 8080 --latency-ms 15
-python -m src.main run --mode ESP32 --esp32-host 127.0.0.1 --esp32-port 8080
+python -m src.main --mode ESP32 --esp32-host 127.0.0.1 --esp32-port 8080
 ```
 The emulator executes `micropython/esp32_allocator.py` itself, so it tests the real
 firmware request handling.

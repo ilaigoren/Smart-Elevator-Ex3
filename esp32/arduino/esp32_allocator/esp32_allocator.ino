@@ -49,14 +49,15 @@ bool allocateJson(const char* body, size_t len, String& response) {
   JsonObject req = doc["req"];
   JsonArray els = doc["elevators"];
   JsonObject prm = doc["params"];
-  if (req.isNull() || els.isNull() || prm.isNull()) {
-    out["error"] = "missing req/elevators/params";
+  if (req.isNull() || els.isNull()) {
+    out["error"] = "missing req/elevators";
     serializeJson(out, response);
     g_errors++;
     return false;
   }
-  dd::Params p{prm["speed"] | 1.0, prm["door_open"] | 2.0, prm["door_close"] | 2.0,
-               prm["transfer"] | 1.0, prm["accel"] | 2.0};
+  // default physics (CONTRACT.md Section 7); each car's "phys" overrides it
+  dd::Params p{prm["vmax"] | 1.0, prm["acc"] | 0.5, prm["door_open"] | 2.0,
+               prm["door_close"] | 2.0, prm["board"] | 1.0};
   int n = 0;
   for (JsonObject e : els) {
     if (n >= dd::MAX_CARS) break;
@@ -65,6 +66,12 @@ bool allocateJson(const char* body, size_t len, String& response) {
     c.pos = e["pos"] | 0.0;
     c.dir = e["dir"] | 0;
     c.moving = e["moving"] | false;
+    c.v = e["v"] | 0.0;
+    JsonObject ph = e["phys"];
+    c.p = p;
+    if (!ph.isNull())
+      c.p = dd::Params{ph["vmax"] | p.vmax, ph["acc"] | p.acc, ph["door_open"] | p.door_open,
+                       ph["door_close"] | p.door_close, ph["board"] | p.board};
     c.busy = e["busy"] | 0.0;
     c.cap = e["cap"] | 1;
     c.nRiders = 0;
@@ -79,10 +86,11 @@ bool allocateJson(const char* body, size_t len, String& response) {
       }
     }
   }
-  int src = req["src"] | 0, target = req["target"] | 0;
+  int src = req["src"] | 0;
+  int target = req["dst"].isNull() ? (req["target"] | 0) : (req["dst"] | 0);
 
   uint32_t t0 = micros();
-  int best = dd::choose_elevator(g_cars, n, src, target, p, g_costs);
+  int best = dd::choose_elevator(g_cars, n, src, target, g_costs);
   uint32_t dt = micros() - t0;
   g_requests++;
   g_last_us = dt;

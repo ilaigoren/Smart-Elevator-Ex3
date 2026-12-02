@@ -20,8 +20,9 @@ static const int NEW_ID = -1;
 static const int MAX_PAX = 64;    // passengers (riders + waiting) per car (~3.5 KB stack in simulate)
 static const int MAX_CARS = 16;
 
+// CONTRACT.md Section 7 physics (python: car["phys"] / params)
 struct Params {
-  double speed, door_open, door_close, transfer, accel;
+  double vmax, acc, door_open, door_close, board;
 };
 
 struct CarState {
@@ -29,6 +30,7 @@ struct CarState {
   double pos;
   int dir;
   bool moving;
+  double v;                 // current speed while moving (floors/s)
   double busy;
   int cap;
   int nRiders;
@@ -36,6 +38,7 @@ struct CarState {
   int nWaiting;
   int wsrc[MAX_PAX];        // [src, target] pairs
   int wdst[MAX_PAX];
+  Params p;                 // per-car physics
 };
 
 struct Rider { int target; int rid; };
@@ -180,23 +183,37 @@ inline int service_stop(int f, int d, const Rider* riders, int nr, const Wait* w
   return new_d;
 }
 
+// ------------------------------------------------------------ kinematics
+inline double travel_time(double dist, double v0, double vmax, double acc) {
+  if (dist <= EPS) return 0.0;
+  if (v0 > vmax) v0 = vmax;
+  double vp = sqrt(acc * dist + 0.5 * v0 * v0);
+  if (vp > vmax) vp = vmax;
+  if (vp < v0) return 2.0 * dist / v0;
+  double d1 = (vp * vp - v0 * v0) / (2.0 * acc);
+  double d3 = vp * vp / (2.0 * acc);
+  double d2 = dist - d1 - d3;
+  if (d2 < 0.0) d2 = 0.0;
+  return (vp - v0) / acc + d2 / vp + vp / acc;
+}
+
+inline double stop_distance(double v, double acc) { return v * v / (2.0 * acc); }
+
 // ------------------------------------------------------------ estimation
 inline bool contains(const int* a, int n, int v) {
   for (int i = 0; i < n; ++i) if (a[i] == v) return true;
   return false;
 }
-inline int index_of(const int* a, int n, int v) {
-  for (int i = 0; i < n; ++i) if (a[i] == v) return i;
-  return -1;
-}
 
 // has_extra/extra_src/extra_dst add one hypothetical request.
-inline SimResult simulate(const CarState& car, const Params& p, bool has_extra = false,
+inline SimResult simulate(const CarState& car, bool has_extra = false,
                           int extra_src = 0, int extra_dst = 0) {
   SimResult out{BIG, 0, BIG, -1.0, -1.0};
+  const Params& p = car.p;
   double pos = car.pos;
   int d = car.dir;
   bool moving = car.moving;
+  double v0 = moving ? car.v : 0.0;
   double t = car.busy;
   int cap = car.cap;
 
@@ -219,23 +236,25 @@ inline SimResult simulate(const CarState& car, const Params& p, bool has_extra =
 
   while (nr > 0 || nw > 0) {
     if (++it > MAX_ITERS) return out;
-    Stop ns = next_stop(pos, d, moving, riders, nr, waiting, nw, load, cap);
+    double scan_pos = pos;
+    if (moving && d != 0) scan_pos = pos + d * (stop_distance(v0, p.acc) - 2.0 * EPS);
+    Stop ns = next_stop(scan_pos, d, moving, riders, nr, waiting, nw, load, cap);
     if (!ns.valid) return out;
     int f = ns.floor;
-    if (fabs(f - pos) > EPS) t += fabs(f - pos) / p.speed + (moving ? p.accel * 0.5 : p.accel);
+    t += travel_time(fabs(f - pos), v0, p.vmax, p.acc);
     d = ns.dir;
     pos = (double)f;
     moving = false;
+    v0 = 0.0;
 
     int na = 0, nb = 0;
     int new_d = service_stop(f, d, riders, nr, waiting, nw, load, cap, alight, &na, board, &nb);
     if (na == 0 && nb == 0) return out;
 
     double t_open = t + p.door_open;
-    double t_alighted = t_open + p.transfer * na;
     for (int i = 0; i < na; ++i) {
-      total += t_alighted;
-      if (alight[i] == NEW_ID) new_arrival = t_alighted;
+      total += t_open;
+      if (alight[i] == NEW_ID) new_arrival = t_open;
     }
 
     Rider nr_buf[MAX_PAX];
@@ -246,8 +265,7 @@ inline SimResult simulate(const CarState& car, const Params& p, bool has_extra =
     for (int i = 0; i < nw; ++i) {
       if (contains(board, nb, waiting[i].rid)) {
         nr_buf[nnr++] = Rider{waiting[i].target, waiting[i].rid};
-        if (waiting[i].rid == NEW_ID)
-          new_pickup = t_alighted + p.transfer * (index_of(board, nb, NEW_ID) + 1);
+        if (waiting[i].rid == NEW_ID) new_pickup = t_open;
       } else {
         nw_buf[nnw++] = waiting[i];
       }
@@ -257,7 +275,7 @@ inline SimResult simulate(const CarState& car, const Params& p, bool has_extra =
     nr = nnr; nw = nnw;
     load = nr;
 
-    t = t_open + p.transfer * (na + nb) + p.door_close;
+    t = t_open + p.board * (na + nb) + p.door_close;
     d = new_d;
     ++stops;
   }
@@ -269,19 +287,19 @@ inline SimResult simulate(const CarState& car, const Params& p, bool has_extra =
   return out;
 }
 
-inline double marginal_cost(const CarState& car, int src, int target, const Params& p) {
-  SimResult base = simulate(car, p);
-  SimResult withr = simulate(car, p, true, src, target);
+inline double marginal_cost(const CarState& car, int src, int target) {
+  SimResult base = simulate(car);
+  SimResult withr = simulate(car, true, src, target);
   if (base.cost >= BIG || withr.cost >= BIG) return BIG;
   return withr.cost - base.cost;
 }
 
 // Returns the chosen car id; fills costs[0..n-1].
-inline int choose_elevator(const CarState* cars, int n, int src, int target, const Params& p, double* costs) {
+inline int choose_elevator(const CarState* cars, int n, int src, int target, double* costs) {
   int best_id = -1;
   double best_cost = BIG;
   for (int i = 0; i < n; ++i) {
-    double c = marginal_cost(cars[i], src, target, p);
+    double c = marginal_cost(cars[i], src, target);
     costs[i] = c;
     if (best_id < 0 || c < best_cost - 1e-9) { best_id = cars[i].id; best_cost = c; }
   }

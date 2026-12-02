@@ -46,8 +46,8 @@ def _frame(sim: Simulator) -> dict:
     stops = 0
     for e in sim.building:
         cars.append([round(e.position, 3), _DOOR.get(e.phase, 0.0), e.direction,
-                     [p.request.target for p in e.riders]])
-        waiting += [[p.request.src, p.request.target, e.elevator_id] for p in e.waiting]
+                     [p.request.dst for p in e.riders]])
+        waiting += [[p.request.src, p.request.dst, e.elevator_id] for p in e.waiting]
         stops += e.stops_made
     ps = sim.metrics.passengers.values()
     waits = [p.wait_time for p in ps if p.wait_time is not None]
@@ -70,7 +70,7 @@ def run_race(cfg: SimConfig, requests: Sequence[CallRequest], frame_dt: float = 
     default: the last call's time) is over and every passenger is delivered.
     """
     reqs = list(requests)
-    horizon = duration_sec if duration_sec else max((r.time for r in reqs), default=0.0) + cfg.simulation.time_step_sec
+    horizon = duration_sec if duration_sec else max((r.time_s for r in reqs), default=0.0) + cfg.simulation.time_step_sec
     sims = [Simulator(cfg.with_overrides(simulation={"algorithm": a, "allocation_mode": "LOCAL",
                                                      "duration_sec": horizon}), reqs)
             for a in algorithms]
@@ -94,10 +94,14 @@ def run_race(cfg: SimConfig, requests: Sequence[CallRequest], frame_dt: float = 
     return {
         "algorithms": list(algorithms),
         "labels": {a: RACE_LABELS.get(a, a) for a in algorithms},
+        "building": b.name,
         "floors": [b.min_floor, b.max_floor],
         "lobby": b.lobby_floor,
         "cars": b.num_elevators,
-        "capacity": cfg.elevator.capacity,
+        "car_names": [e.id for e in b.elevators],
+        "car_floors": [list(e.floors) for e in b.elevators],
+        "capacity": max(e.max_persons for e in b.elevators),
+        "capacities": [e.max_persons for e in b.elevators],
         "requests": len(reqs),
         "duration": horizon,
         "frame_dt": frame_dt,

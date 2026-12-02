@@ -26,19 +26,28 @@ DATA SHAPES (all JSON-serialisable)
 -----------------------------------
 elevator state::
 
-    {"id": 0, "pos": 3.0, "dir": 1, "moving": False, "busy": 1.5,
-     "cap": 12, "riders": [7, 9], "waiting": [[5, 0], [5, 11]]}
+    {"id": 0, "pos": 3.0, "dir": 1, "moving": False, "v": 0.0, "busy": 1.5,
+     "cap": 12, "riders": [7, 9], "waiting": [[5, 0], [5, 11]],
+     "phys": {...}}
 
     dir     -1 down, 0 idle, +1 up
+    v       current speed (floors/s, >= 0) while moving
     busy    seconds before the car can start its next move (door cycle)
     riders  target floors of passengers already on board
     waiting [src, target] of passengers assigned but not yet picked up,
             in assignment order
+    phys    optional per-car physics, overrides ``params``
 
-params::
+physics (``params`` or ``car["phys"]``), CONTRACT.md Section 7::
 
-    {"speed": 1.0, "door_open": 2.0, "door_close": 2.0,
-     "transfer": 1.0, "accel": 2.0}
+    {"vmax": 1.0, "acc": 0.5, "door_open": 2.0, "door_close": 2.0,
+     "board": 1.0}
+
+    vmax/acc   max speed (floors/s); constant acceleration = deceleration
+    board      expected boarding (= alighting) time of one passenger
+
+Timing follows ``output.csv``: a passenger is picked up / dropped off the
+moment the doors have finished opening at ``src`` / ``dst``.
 """
 
 EPS = 1e-6
@@ -201,30 +210,72 @@ def service_stop(f, d, riders, waiting, load, cap):
     return alight, board, new_d
 
 
+
+# ---------------------------------------------------------------------------
+# Kinematics: constant acceleration, cruise at vmax, symmetric deceleration
+# ---------------------------------------------------------------------------
+def travel_time(dist, v0, vmax, acc):
+    """Seconds to cover ``dist`` floors starting at speed ``v0`` and ending at
+    rest (trapezoidal profile, triangular when ``vmax`` is not reached)."""
+    if dist <= EPS:
+        return 0.0
+    if v0 > vmax:
+        v0 = vmax
+    vp = (acc * dist + 0.5 * v0 * v0) ** 0.5
+    if vp > vmax:
+        vp = vmax
+    if vp < v0:
+        # already too fast to stop in time (rounding only): brake uniformly
+        return 2.0 * dist / v0
+    d1 = (vp * vp - v0 * v0) / (2.0 * acc)
+    d3 = vp * vp / (2.0 * acc)
+    d2 = dist - d1 - d3
+    if d2 < 0.0:
+        d2 = 0.0
+    return (vp - v0) / acc + d2 / vp + vp / acc
+
+
+def stop_distance(v, acc):
+    """Floors needed to brake from speed ``v`` to rest."""
+    return v * v / (2.0 * acc)
+
+
+def _phys(car, params):
+    ph = car.get("phys")
+    if ph is None:
+        ph = params
+    return ph
+
+
 # ---------------------------------------------------------------------------
 # Route replay / cost estimation
 # ---------------------------------------------------------------------------
-def simulate(car, params, extra=None):
+def simulate(car, params, extra=None, trace=None):
     """Replay the car's future route under the routing rule.
 
-    ``extra`` optionally adds one hypothetical new request ``[src, target]``.
+    ``extra`` optionally adds one hypothetical new request ``[src, target]``;
+    ``trace`` (a list) receives every stop floor in order.
     Returns a dict with:
-        cost        sum of predicted completion times (s from now) of every
+        cost        sum of predicted drop-off times (s from now) of every
                     passenger on board or assigned to the car
         stops       number of door cycles until the route is empty
         finish      time (s from now) at which the car becomes idle
         new_pickup  predicted pickup time of ``extra`` (or -1)
-        new_arrival predicted arrival time of ``extra`` (or -1)
+        new_arrival predicted drop-off time of ``extra`` (or -1)
     """
-    speed = params["speed"]
-    door_open = params["door_open"]
-    door_close = params["door_close"]
-    transfer = params["transfer"]
-    accel = params["accel"]
+    ph = _phys(car, params)
+    vmax = ph["vmax"]
+    acc = ph["acc"]
+    door_open = ph["door_open"]
+    door_close = ph["door_close"]
+    board_t = ph["board"]
 
     pos = float(car["pos"])
     d = int(car["dir"])
     moving = bool(car.get("moving", False))
+    v0 = 0.0
+    if moving:
+        v0 = float(car.get("v", 0.0))
     t = float(car.get("busy", 0.0))
     cap = int(car["cap"])
 
@@ -252,29 +303,34 @@ def simulate(car, params, extra=None):
         it += 1
         if it > MAX_ITERS:
             return out
-        ns = next_stop(pos, d, moving, riders, waiting, load, cap)
+        scan_pos = pos
+        if moving and d != 0:
+            # a moving car can only stop at or beyond its braking point
+            scan_pos = pos + d * (stop_distance(v0, acc) - 2.0 * EPS)
+        ns = next_stop(scan_pos, d, moving, riders, waiting, load, cap)
         if ns is None:
             return out
         f = ns[0]
         travel_d = ns[1]
-        if abs(f - pos) > EPS:
-            t += abs(f - pos) / speed + (accel * 0.5 if moving else accel)
+        t += travel_time(abs(f - pos), v0, vmax, acc)
         d = travel_d
         pos = float(f)
         moving = False
+        v0 = 0.0
 
         res = service_stop(f, d, riders, waiting, load, cap)
         alight = res[0]
         board = res[1]
         if not alight and not board:
             return out  # would loop forever -> treat as infeasible
+        if trace is not None:
+            trace.append(f)
 
         t_open = t + door_open
-        t_alighted = t_open + transfer * len(alight)
         for rid in alight:
-            total += t_alighted
+            total += t_open
             if rid == NEW_ID:
-                new_arrival = t_alighted
+                new_arrival = t_open
 
         new_riders = []
         for r in riders:
@@ -285,14 +341,14 @@ def simulate(car, params, extra=None):
             if w[2] in board:
                 new_riders.append([w[1], w[2]])
                 if w[2] == NEW_ID:
-                    new_pickup = t_alighted + transfer * (board.index(NEW_ID) + 1)
+                    new_pickup = t_open
             else:
                 new_waiting.append(w)
         riders = new_riders
         waiting = new_waiting
         load = len(riders)
 
-        t = t_open + transfer * (len(alight) + len(board)) + door_close
+        t = t_open + board_t * (len(alight) + len(board)) + door_close
         d = res[2]
         stops += 1
 
@@ -316,7 +372,8 @@ def marginal_cost(car, src, target, params):
 
 
 def choose_elevator(states, src, target, params):
-    """Return ``(best_id, costs)``; ties resolve to the lowest list index."""
+    """Return ``(best_id, costs)``; ties resolve to the lowest list index.
+    Callers pass only cars that stop at both ``src`` and ``target``."""
     best_id = -1
     best_cost = BIG
     costs = []
@@ -331,7 +388,11 @@ def choose_elevator(states, src, target, params):
 
 def handle_allocate(payload):
     """Wire-protocol entry point shared by the ESP32 firmware and its PC
-    emulator.  ``payload`` = {"req": {...}, "elevators": [...], "params": {...}}"""
+    emulator.  ``payload`` = {"req": {"id", "src", "dst"}, "elevators": [...],
+    "params": {...}}; ``params`` may be omitted when every car carries ``phys``."""
     req = payload["req"]
-    best, costs = choose_elevator(payload["elevators"], req["src"], req["target"], payload["params"])
+    dst = req.get("dst")
+    if dst is None:
+        dst = req["target"]
+    best, costs = choose_elevator(payload["elevators"], req["src"], dst, payload.get("params"))
     return {"request_id": req.get("id", -1), "elevator_id": best, "costs": costs, "algo": "DD"}

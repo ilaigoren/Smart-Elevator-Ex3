@@ -6,9 +6,19 @@
 classDiagram
     direction LR
 
+    class SimulationConfig {
+        <<contract root>>
+        +int seed
+        +BuildingConfig building
+        +from_dict(dict)$ SimulationConfig
+        +load(path)$ SimulationConfig
+        +serving(src, dst) list
+        +check_request(Request)
+        +check_response(Request, Response)
+        +check_state(ElevatorState)
+    }
     class SimConfig {
-        +BuildingSpec building
-        +ElevatorSpec elevator
+        +SimulationConfig contract
         +SimulationSpec simulation
         +TrafficSpec traffic
         +Esp32Spec esp32
@@ -18,23 +28,30 @@ classDiagram
         +with_overrides(**sections) SimConfig
         +validate() None
     }
-    class ElevatorSpec {
-        +int capacity
-        +float speed_floors_per_sec
-        +float door_open_time
-        +float door_close_time
-        +float passenger_transfer_time
-        +float accel_decel_delay
-        +to_params() dict
+    class ElevatorConfig {
+        <<contract Elevator>>
+        +str id
+        +FloorSet floors
+        +int initial_floor
+        +float max_weight_kg
+        +int max_persons
+        +float door_open_s
+        +float door_close_s
+        +float max_speed_floors_per_s
+        +float acceleration_floors_per_s2
+        +BoardingTime boarding_time_s
+        +serves(*floors) bool
+        +physics() dict
     }
 
     class CallRequest {
         <<frozen dataclass>>
-        +int request_id
-        +float time
+        +str request_id
+        +float time_s
         +int src
-        +int target
+        +int dst
         +direction Direction
+        +to_contract() dict
         +to_wire() dict
     }
     class Passenger {
@@ -98,7 +115,7 @@ classDiagram
         <<abstract>>
         +str name
         +type routing_policy
-        +dict params
+        +SimulationConfig config
         +list~float~ last_costs
         +costs(CallRequest, states) list~float~*
         +select(CallRequest, states) int
@@ -119,9 +136,10 @@ classDiagram
         <<module · MicroPython/C++ portable>>
         +next_stop(pos, d, moving, riders, waiting, load, cap)
         +service_stop(f, d, riders, waiting, load, cap)
-        +simulate(car, params, extra) dict
-        +marginal_cost(car, src, target, params)
-        +choose_elevator(states, src, target, params)
+        +travel_time(dist, v0, vmax, acc) float
+        +simulate(car, params, extra, trace) dict
+        +marginal_cost(car, src, dst, params)
+        +choose_elevator(states, src, dst, params)
         +handle_allocate(payload) dict
     }
 
@@ -177,7 +195,8 @@ classDiagram
         +generate() list~CallRequest~
     }
 
-    SimConfig *-- ElevatorSpec
+    SimConfig *-- SimulationConfig
+    SimulationConfig *-- ElevatorConfig
     Simulator o-- SimConfig
     Simulator *-- Building
     Simulator *-- MetricsLogger
@@ -233,7 +252,7 @@ Implementation notes (`src/core/elevator.py`):
 |---|---|---|
 | `SimConfig.load` | `(path: str \| Path) -> SimConfig` | raises `ConfigError` |
 | `SimConfig.with_overrides` | `(**sections: Mapping[str, Any]) -> SimConfig` | re-validates |
-| `ElevatorSpec.to_params` | `() -> dict[str, float]` | `speed, door_open, door_close, transfer, accel` |
+| `ElevatorConfig.physics` | `() -> dict[str, float]` | `vmax, acc, door_open, door_close, board` (per car) |
 
 ### `src/core/models.py`
 | Type | Fields |
@@ -257,8 +276,10 @@ to the lowest id.
 | Class | Constructor |
 |---|---|
 | `LocalBridge` | `(allocator: Allocator)` |
-| `Esp32HttpBridge` | `(host: str, port: int, params: dict, fallback: Allocator \| None, timeout_sec: float)` |
-| `Esp32BleBridge` | `(device_name: str, params: dict, fallback, timeout_sec, address=None)` |
+| `Esp32HttpBridge` | `(host: str, port: int, config: SimulationConfig, fallback: Allocator \| None, timeout_sec: float)` |
+| `Esp32BleBridge` | `(device_name: str, config: SimulationConfig, fallback, timeout_sec, address=None)` |
+| `AllocatorService` | `(config: SimulationConfig \| dict, algorithm: str)`; `on_state(ElevatorState)`, `on_request(Request) -> Response`, `handle(msg)` |
+| `ContractBridge` | `(client: InProcessClient \| SubprocessClient, config)`; sends `ElevatorState`s then the `Request`, validates the `Response` (rule 8) |
 | `make_bridge` | `(cfg: SimConfig, allocator: Allocator) -> HardwareBridge` |
 
 ### `src/simulator/engine.py`
