@@ -712,6 +712,13 @@ $("btnCompare").onclick = () => { setView("eng"); origCompare(); };
 
 // ------------------------------------------------------------ helpers
 const lbl = (f) => `${f}`;   // contract floor numbers (negative = basement)
+// THE floor -> world-height mapping of the 3D race. Every element (slabs, labels, cars,
+// door glow plates, waiting / boarding / alighting avatars) goes through it, so basements
+// (negative floors) and the lobby (0) line up whatever the building's lowest floor is.
+const floorToY = (f) => (f - race.floors[0]) * G.floorH;
+const floorIdx = (f) => Math.round(f - race.floors[0]);          // 0-based row for per-floor arrays
+const qKey = (floor, car) => `${floor}|${car}`;                  // waiting queue in front of a car
+const rKey = (car, tgt) => `${car}|${tgt}`;                      // riders of a car bound for tgt
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 const easeIO = (t) => (t = clamp01(t), t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);   // cubic ease-in-out
 const lin = (c) => new THREE.Color(c).convertSRGBToLinear();     // sRGB hex -> linear (renderer outputs sRGB)
@@ -883,15 +890,15 @@ function buildWorld() {
       new THREE.MeshStandardMaterial({ color: lin(0x10151c).lerp(accent, 0.1), metalness: 0.3, roughness: 0.55,
         transparent: true, opacity: 0.4, depthWrite: false, envMapIntensity: 0.3 }), nF);
     const m = new THREE.Matrix4();
-    for (let f = 0; f < nF; f++) { m.makeTranslation(0, f * G.floorH, G.landing / 2); slabs.setMatrixAt(f, m); }
+    for (let f = 0; f < nF; f++) { m.makeTranslation(0, floorToY(lo + f), G.landing / 2); slabs.setMatrixAt(f, m); }
     slabs.receiveShadow = true; slabs.frustumCulled = false; g.add(slabs);
     // floor badges: normal + glowing "car stopped here" variant
     b.flLbl = []; b.lblLo = []; b.lblHi = []; b.lblOn = [];
     for (let f = 0; f < nF; f++) {
-      b.lblLo.push(textMat(`${lo + f}`, { color: f === race.lobby - lo ? "#f2b84b" : "#8b98a5", size: 40 }));
+      b.lblLo.push(textMat(`${lo + f}`, { color: lo + f === race.lobby ? "#f2b84b" : "#8b98a5", size: 40 }));
       b.lblHi.push(textMat(`${lo + f}`, { color: "#0b0f14", bg: hex, size: 40, weight: 800 }));
       const s = new THREE.Sprite(b.lblLo[f]); setSprite(s, b.lblLo[f], 0.42);
-      s.position.set(-bW / 2 - 0.6, f * G.floorH + 0.35, depth / 2 + 0.2); g.add(s);
+      s.position.set(-bW / 2 - 0.6, floorToY(lo + f) + 0.35, depth / 2 + 0.2); g.add(s);
       b.flLbl.push(s); b.lblOn.push(false);
     }
     // accent LED strips (crisp core + additive glow)
@@ -973,7 +980,7 @@ function buildWorld() {
     for (let k = 0; k < WAIT_MAX + WALK_MAX; k++) { const s = textSprite("1F", { size: 32, scale: 0.2 }); s.visible = false; g.add(s); b.badges.push(s); }
     b.more = [];   // "+n" overflow labels per floor
     for (let f = 0; f < nF; f++) { const s = textSprite("+0", { size: 32, scale: 0.24 }); s.visible = false;
-      s.position.set(bW / 2 + 0.45, f * G.floorH + 0.3, depth / 2 + 1.0); g.add(s); b.more.push(s); }
+      s.position.set(bW / 2 + 0.45, floorToY(lo + f) + 0.3, depth / 2 + 1.0); g.add(s); b.more.push(s); }
     B.push(b);
   });
   world.userData = { H, total, bW, depth };
@@ -1021,24 +1028,50 @@ function smoothDoor(d) {
   return out;
 }
 function tally(list) { const m = new Map(); for (const t of list) m.set(t, (m.get(t) || 0) + 1); return m; }
-// boarding / alighting events from consecutive frames, so passengers can walk instead of popping
+// queue slot of every waiting passenger of a frame, in render order, plus the queue lengths
+function queueSlots(w) {
+  const slot = [], cnt = new Map();
+  for (const [fl, , car] of w) { const key = qKey(fl, car), k = cnt.get(key) || 0; cnt.set(key, k + 1); slot.push(Math.min(k, PER_SLOT - 1)); }
+  return { slot, cnt };
+}
+// a waiting passenger of frame A that matches (car, floor, tgt) and is not taken yet
+function takeWaiter(A, used, c, floor, tgt) {
+  for (let j = 0; j < A.w.length; j++) {
+    const w = A.w[j];
+    if (!used.has(j) && w[2] === c && w[1] === tgt && w[0] === floor) { used.add(j); return j; }
+  }
+  return -1;
+}
+// boarding / alighting walks between consecutive frames, so passengers walk instead of popping.
+// Uses the PICKUP / DROPOFF events race.py records per frame ("e"); older payloads without them
+// fall back to diffing the riders of each car.
 function passengerEvents(si) {
   const fr = race.frames, board = [], alight = [];
   for (let f = 1; f < fr.length; f++) {
     const A = fr[f - 1].s[si], Bf = fr[f].s[si], t = fr[f].t;
-    const slot = [], cnt = new Map();             // queue slot of every waiting passenger in A (render order)
-    for (const [fl, , car] of A.w) { const key = fl * 64 + car, k = cnt.get(key) || 0; cnt.set(key, k + 1); slot.push(Math.min(k, PER_SLOT - 1)); }
-    const used = new Set();
+    const { slot, cnt } = queueSlots(A.w), used = new Set();
+    const boardAt = (c, floor, tgt) => {
+      const j = takeWaiter(A, used, c, floor, tgt);
+      let k;
+      if (j >= 0) k = slot[j];
+      else {          // assigned and picked up between two frames: walk in from the back of the queue
+        const key = qKey(floor, c), n = cnt.get(key) || 0; cnt.set(key, n + 1); k = Math.min(n, PER_SLOT - 1);
+      }
+      board.push({ t, c, floor, tgt, k });
+    };
+    if (Bf.e) {
+      const leaving = new Map();                   // rider slots in frame A still free to step out
+      for (const [kind, c, floor, tgt] of Bf.e) {
+        if (kind === 0) { boardAt(c, floor, tgt); continue; }
+        const rk = rKey(c, tgt);
+        if (!leaving.has(rk)) leaving.set(rk, A.c[c][3].flatMap((x, idx) => (x === tgt ? [idx] : [])));
+        alight.push({ t, c, floor, tgt, idx: leaving.get(rk).shift() ?? 0 });
+      }
+      continue;
+    }
     Bf.c.forEach((cB, c) => {
       const cA = A.c[c], ra = tally(cA[3]), rb = tally(cB[3]), floor = Math.round(cB[0]);
-      for (const [tgt, nb] of rb) {
-        let n = nb - (ra.get(tgt) || 0);
-        for (let j = 0; j < A.w.length && n > 0; j++) {
-          const w = A.w[j];
-          if (!used.has(j) && w[2] === c && w[1] === tgt && w[0] === floor) { used.add(j); board.push({ t, c, floor, tgt, k: slot[j] }); n--; }
-        }
-        for (; n > 0; n--) board.push({ t, c, floor, tgt, k: 0 });
-      }
+      for (const [tgt, nb] of rb) for (let n = nb - (ra.get(tgt) || 0); n > 0; n--) boardAt(c, floor, tgt);
       for (const [tgt, na] of ra) {
         let n = na - (rb.get(tgt) || 0);
         cA[3].forEach((x, idx) => { if (x === tgt && n > 0) { alight.push({ t, c, floor, tgt, idx }); n--; } });
@@ -1096,14 +1129,14 @@ const grid = (k) => [((k % 4) - 1.5) * 0.24, (Math.floor(k / 4) - 1) * 0.3];    
 function applyFrame(now = performance.now()) {
   if (!race || !B.length) return;
   const fr = race.frames, x = Math.min(fr.length - 1, Math.max(0, T / race.frame_dt)), i0 = Math.floor(x);
-  const [lo] = race.floors, { depth, H } = world.userData;
+  const { depth, H } = world.userData;
   const clock = REDUCED ? 0 : now / 1000, won = T >= race.firstFinish;
   const queuePos = (cx, k) => [cx + ((k % 3) - 1) * 0.3, depth / 2 + 0.45 + Math.floor(k / 3) * 0.55];
   B.forEach((b, si) => {
     const s0 = fr[i0].s[si], active = new Set(), carY = [];
     // cars: eased motion, sliding doors, cable, landing glow
     b.cars.forEach((cc, ci) => {
-      const pos = posAt(race.P[si][ci], x), open = doorAt(race.D[si][ci], x), y = (pos - lo) * G.floorH + 0.03;
+      const pos = posAt(race.P[si][ci], x), open = doorAt(race.D[si][ci], x), y = floorToY(pos) + 0.03;
       carY.push(y);
       cc.car.position.y = y;
       const slide = open * G.carW * 0.49;
@@ -1112,8 +1145,8 @@ function applyFrame(now = performance.now()) {
       cc.cable.scale.y = len; cc.cable.position.y = top + len / 2;
       const fl = Math.round(pos);
       cc.plate.visible = open > 0.02;
-      if (cc.plate.visible) { cc.plate.material.opacity = 0.55 * open; cc.plate.position.y = (fl - lo) * G.floorH + 0.045; }
-      if (open > 0.15) active.add(fl - lo);
+      if (cc.plate.visible) { cc.plate.material.opacity = 0.55 * open; cc.plate.position.y = floorToY(fl) + 0.045; }
+      if (open > 0.15) active.add(floorIdx(fl));
       const dir = s0.c[ci][2], lab = lbl(fl) + (dir > 0 ? "▲" : dir < 0 ? "▼" : "");
       if (lab !== cc.label) { setSprite(cc.fl, textMat(lab, { color: "#0b0f14", bg: RACE_ACCENT[b.algo], size: 36, weight: 700 }), 0.3); cc.label = lab; }
     });
@@ -1124,7 +1157,7 @@ function applyFrame(now = performance.now()) {
     // passengers walking right now (time-keyed, so scrubbing replays them exactly)
     const ev = race.ev[si], boards = [], alights = [], skip = new Map(), dest = new Map();
     for (let j = ubound(ev.board, T) - 1; j >= 0 && T - ev.board[j].t < D_BOARD; j--) {
-      const e = ev.board[j], key = e.c * 1000 + e.tgt; boards.push(e); skip.set(key, (skip.get(key) || 0) + 1);
+      const e = ev.board[j], key = rKey(e.c, e.tgt); boards.push(e); skip.set(key, (skip.get(key) || 0) + 1);
     }
     for (let j = ubound(ev.alight, T) - 1; j >= 0 && T - ev.alight[j].t < D_ALIGHT; j--) alights.push(ev.alight[j]);
     // riders standing in the cabins (boarders still walking in are held back)
@@ -1132,7 +1165,7 @@ function applyFrame(now = performance.now()) {
     s0.c.forEach((c0, ci) => {
       const tg = c0[3], cx = b.cars[ci].x;
       for (let k = tg.length - 1; k >= 0; k--) {
-        const key = ci * 1000 + tg[k], sk = skip.get(key) || 0;
+        const key = rKey(ci, tg[k]), sk = skip.get(key) || 0;
         if (sk > 0) { skip.set(key, sk - 1); if (!dest.has(key)) dest.set(key, []); dest.get(key).push(k); continue; }
         const [gx, gz] = grid(k);
         placeAvatar(b.riders, nr++, cx + gx, carY[ci] + PLATE, gz, dc(tg[k]));
@@ -1143,11 +1176,11 @@ function applyFrame(now = performance.now()) {
     const slots = new Map(), overflow = new Map();
     let nw = 0, nb = 0;
     for (const [fl, tgt, car] of s0.w) {
-      const key = fl * 64 + car, k = slots.get(key) || 0;
+      const key = qKey(fl, car), k = slots.get(key) || 0;
       if (k >= PER_SLOT || nw >= WAIT_MAX) { overflow.set(fl, (overflow.get(fl) || 0) + 1); continue; }
       slots.set(key, k + 1);
       const [px, pz] = queuePos(b.cars[car].x, k), bob = 0.022 * Math.sin(clock * 2.4 + nw * 1.37);
-      const py = (fl - lo) * G.floorH + 0.03 + Math.max(0, bob);
+      const py = floorToY(fl) + 0.03 + Math.max(0, bob);
       placeAvatar(b.waiting, nw++, px, py, pz, dc(tgt));
       const bd = b.badges[nb++];
       setSprite(bd, textMat(lbl(tgt), { color: "#0b0f14", bg: "#e6edf3", size: 32, weight: 700 }), 0.2);
@@ -1158,9 +1191,9 @@ function applyFrame(now = performance.now()) {
     let nk = 0;
     for (const e of boards) {
       if (nk >= WALK_MAX) break;
-      const u = (T - e.t) / D_BOARD, v = easeIO(u), cc = b.cars[e.c], key = e.c * 1000 + e.tgt;
+      const u = (T - e.t) / D_BOARD, v = easeIO(u), cc = b.cars[e.c], key = rKey(e.c, e.tgt);
       const idx = (dest.get(key) || []).shift() ?? s0.c[e.c][3].length;
-      const [qx, qz] = queuePos(cc.x, e.k), [gx, gz] = grid(idx), fy = (e.floor - lo) * G.floorH + 0.03;
+      const [qx, qz] = queuePos(cc.x, e.k), [gx, gz] = grid(idx), fy = floorToY(e.floor) + 0.03;
       const px = qx + (cc.x + gx - qx) * v, pz = qz + (gz - qz) * v;
       const py = fy + (carY[e.c] + PLATE - fy) * v + 0.035 * Math.abs(Math.sin(u * Math.PI * 5)) * (1 - v);
       placeAvatar(b.walk, nk++, px, py, pz, dc(e.tgt));
@@ -1172,7 +1205,7 @@ function applyFrame(now = performance.now()) {
     }
     for (const e of alights) {
       if (nk >= WALK_MAX) break;
-      const u = (T - e.t) / D_ALIGHT, cc = b.cars[e.c], fy = (e.floor - lo) * G.floorH + 0.03, side = e.idx % 2 ? 1 : -1;
+      const u = (T - e.t) / D_ALIGHT, cc = b.cars[e.c], fy = floorToY(e.floor) + 0.03, side = e.idx % 2 ? 1 : -1;
       const [gx, gz] = grid(e.idx);
       const sx = cc.x + gx, mx = cc.x + side * 0.15, mz = depth / 2 + 0.55;
       const ex = cc.x + side * (0.55 + 0.12 * (e.idx % 3)), ez = depth / 2 + G.landing - 0.35;
@@ -1185,7 +1218,7 @@ function applyFrame(now = performance.now()) {
     commit(b.walk, nk);
     for (let k = nb; k < b.badges.length; k++) if (b.badges[k].visible) b.badges[k].visible = false;
     b.more.forEach((s, f) => {
-      const n = overflow.get(f + lo) || 0;
+      const n = overflow.get(race.floors[0] + f) || 0;
       s.visible = n > 0;
       if (n) setSprite(s, textMat(`+${n}`, { color: "#f2b84b", size: 32, weight: 700 }), 0.24);
     });
