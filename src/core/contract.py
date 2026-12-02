@@ -93,7 +93,8 @@ def message_kind(obj: Mapping) -> str:
 
 # ---------------------------------------------------------------- helpers
 def natural_key(rid: str) -> tuple:
-    """``R2`` sorts before ``R10``; used only to break ``time_s`` ties."""
+    """``R2`` sorts before ``R10``; breaks ties between ``output.csv`` rows
+    (whose order the contract leaves open)."""
     return tuple(int(t) if t.isdigit() else t for t in re.split(r"(\d+)", rid))
 
 
@@ -170,8 +171,9 @@ def read_requests_csv(path: str | Path) -> list[dict]:
 
 
 def sort_requests(rows: Iterable[Mapping]) -> list[dict]:
-    """Contract order: ``time_s`` ascending, then ``request_id``."""
-    return sorted((dict(r) for r in rows), key=lambda r: (r["time_s"], natural_key(r["request_id"])))
+    """Contract order (Section 11): ``time_s`` ascending, then ``request_id``
+    as a plain string - exactly what any reader's ``sorted()`` expects."""
+    return sorted((dict(r) for r in rows), key=lambda r: (r["time_s"], r["request_id"]))
 
 
 def requests_csv(rows: Iterable[Mapping]) -> str:

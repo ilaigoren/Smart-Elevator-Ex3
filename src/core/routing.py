@@ -52,12 +52,19 @@ class CollectivePolicy(RoutingPolicy):
         return int(round(res[0])), int(res[1])
 
     def plan_service(self, car: "Elevator", floor: int):
-        riders, waiting = car.route_lists()
+        leaving = tuple(p for p in car.riders if p.request.dst == floor)
+        free = car.free_kg(exclude=leaving)          # riders alighting here free their weight
+        riders, waiting = car.route_lists(free)
         alight_ids, board_ids, new_dir = dd_core.service_stop(
             floor, car.direction, riders, waiting, len(car.riders), car.capacity)
         alight = [p for p in car.riders if p.rid in alight_ids]
         by_id = {p.rid: p for p in car.waiting}
-        board = [by_id[i] for i in board_ids]
+        board = []
+        for i in board_ids:                          # dd_core counts persons; also respect max_weight_kg
+            p = by_id[i]
+            if car.passenger_kg(p) <= free + 1e-9:
+                board.append(p)
+                free -= car.passenger_kg(p)
         return alight, board, int(new_dir)
 
     def queue(self, car: "Elevator", snapshot: dict) -> list[int]:

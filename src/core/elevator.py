@@ -158,10 +158,27 @@ class Elevator:
         floors |= {p.request.dst for p in self.waiting}
         return sorted(floors)
 
-    def route_lists(self) -> tuple[list[list], list[list]]:
-        """Riders ``[dst, rid]`` and waiting ``[src, dst, rid]`` for dd_core."""
+    @staticmethod
+    def passenger_kg(p: Passenger) -> float:
+        return p.weight_kg if p.weight_kg is not None else PASSENGER_KG_MEAN
+
+    def free_kg(self, exclude: tuple = ()) -> float:
+        """Rated load left with the current riders (minus ``exclude``) on board."""
+        return self.spec.max_weight_kg - sum(self.passenger_kg(p) for p in self.riders if p not in exclude)
+
+    def route_lists(self, free_kg: Optional[float] = None) -> tuple[list[list], list[list]]:
+        """Riders ``[dst, rid]`` and waiting ``[src, dst, rid]`` for dd_core.
+
+        Waiting passengers heavier than the rated load still free (``free_kg``,
+        default: with the current riders) are left out, so the car neither
+        detours for nor boards someone who would overload it
+        (``max_weight_kg``).  They are served once riders have left.
+        """
+        if free_kg is None:
+            free_kg = self.free_kg()
         riders = [[p.request.dst, p.rid] for p in self.riders]
-        waiting = [[p.request.src, p.request.dst, p.rid] for p in self.waiting]
+        waiting = [[p.request.src, p.request.dst, p.rid] for p in self.waiting
+                   if self.passenger_kg(p) <= free_kg + 1e-9]
         return riders, waiting
 
     def snapshot(self) -> dict:
@@ -215,7 +232,7 @@ class Elevator:
         return round(self.direction * self.velocity, 3) if self.is_moving else 0.0
 
     def weight_load_kg(self) -> float:
-        return round(sum(p.weight_kg or PASSENGER_KG_MEAN for p in self.riders), 1)
+        return round(sum(self.passenger_kg(p) for p in self.riders), 1)
 
     def sensors(self) -> dict:
         """One sample of every simulated cabin sensor plus derived alerts."""
@@ -275,7 +292,9 @@ class Elevator:
         passenger.elevator_id = self.elevator_id
         passenger.elevator_name = self.name
         if passenger.weight_kg is None:
-            passenger.weight_kg = passenger_weight(passenger.rid)
+            # a body heavier than the car's whole rating would never fit: cap it,
+            # so every passenger can at least ride alone
+            passenger.weight_kg = min(passenger_weight(passenger.rid), self.spec.max_weight_kg)
         self.waiting.append(passenger)
 
     def set_door_obstructed(self, obstructed: bool) -> None:
@@ -431,6 +450,8 @@ class Elevator:
                                p.rid, round(p.wait_time or 0.0, 3), None))
         if len(self.riders) > self.capacity:  # invariant - should never trigger
             raise RuntimeError(f"elevator {self.name} over capacity")
+        if self.free_kg() < -1e-9:            # invariant - should never trigger
+            raise RuntimeError(f"elevator {self.name} over its rated load")
         self.max_load_seen = max(self.max_load_seen, len(self.riders))
         self._dwell = sum(self.boarding_of(p) for p in alight + board)
         self.direction = new_dir

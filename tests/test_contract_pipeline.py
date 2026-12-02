@@ -10,7 +10,7 @@ import sys
 import pytest
 
 from src.core.contract import (OUTPUT_HEADER, REQUESTS_HEADER, ContractError, check_output_consistency,
-                               natural_key, parse_output_csv, read_output_csv, read_requests_csv)
+                               parse_output_csv, read_output_csv, read_requests_csv)
 from src.main import main as simulator_main
 from tests.conftest import EXAMPLE_CONFIG
 
@@ -35,7 +35,7 @@ def test_requests_csv_exact_format(requests_csv, example):
     assert text.splitlines()[0] == "request_id,time_s,src,dst"
     rows = read_requests_csv(requests_csv)
     assert len(rows) == 150 and tuple(rows[0]) == REQUESTS_HEADER
-    keys = [(r["time_s"], natural_key(r["request_id"])) for r in rows]
+    keys = [(r["time_s"], r["request_id"]) for r in rows]
     assert keys == sorted(keys)
     assert any(r["src"] < 0 or r["dst"] < 0 for r in rows)                  # basement traffic
     for r in rows:
