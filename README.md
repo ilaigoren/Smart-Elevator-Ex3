@@ -20,13 +20,13 @@
 ## Executive summary
 
 In a **Destination Dispatch (DD)** building, a passenger enters the **destination floor** at the
-hall panel instead of pressing ▲/▼, and the controller immediately names the car to board.
+hall panel instead of pressing ▲/▼, and the controller immediately names the elevator to board.
 This repository implements that system end to end:
 
 - **Model.** A formal online optimisation problem: minimise each passenger's total time from call to arrival.
-- **Algorithm.** A minimum-marginal-cost DD allocator. It replays each car's exact route with and
-  without the new call and picks the car where the call adds the least total time.
-- **Baselines.** **SCAN** (nearest car by sweep distance) and **FCFS** (shortest queue, no ride sharing).
+- **Algorithm.** A minimum-marginal-cost DD allocator. It replays each elevator's exact route with and
+  without the new call and picks the elevator where the call adds the least total time.
+- **Baselines.** **SCAN** (nearest elevator by sweep distance) and **FCFS** (shortest queue, no ride sharing).
 - **Shared contract.** Generator, algorithm and simulator are three independent programs that talk
   only through the class contract ([CONTRACT.md](CONTRACT.md)): any team's config, `requests.csv`,
   allocator or simulator plugs in.
@@ -42,7 +42,7 @@ This repository implements that system end to end:
 
 > **Headline result.** DD gives the lowest average total time on every traffic profile:
 > **−16.6 % to −33.0 % vs SCAN** and **−86 % to −91 % vs FCFS**
-> (floors −2…19, 3 local cars + 1 express car, 12 calls/min, mean of 3 seeds).
+> (floors −2…19, 3 local elevators + 1 express elevator, 12 calls/min, mean of 3 seeds).
 
 ---
 
@@ -69,9 +69,9 @@ flowchart LR
 | Contract item | Where | How it is enforced |
 |---|---|---|
 | `SimulationConfig` schema (draft 2020-12, `additionalProperties: false` everywhere) | [src/core/contract.py](src/core/contract.py), [src/core/config.py](src/core/config.py) | `jsonschema` on load; every message (`Request`, `Response`, `ElevatorState`, CSV rows) validated too |
-| `Floors` as `{"min","max"}` **or** `list[int]`, negative basements, express cars | `FloorSet` in [config.py](src/core/config.py) | both forms round-trip unchanged |
+| `Floors` as `{"min","max"}` **or** `list[int]`, negative basements, express elevators | `FloorSet` in [config.py](src/core/config.py) | both forms round-trip unchanged |
 | Section 13 rules 1–5, 7 (ids, subsets, `initial_floor`, `max ≥ min`, `min ≤ mean`, lobby) | `SimulationConfig.from_dict` | raise `ContractError` naming the field |
-| Rule 6 (`src ≠ dst`, some car stops at both) | `SimulationConfig.check_request` | generator only emits valid pairs; simulator and algorithm reject invalid ones |
+| Rule 6 (`src ≠ dst`, some elevator stops at both) | `SimulationConfig.check_request` | generator only emits valid pairs; simulator and algorithm reject invalid ones |
 | Rule 8 (`Response.elevator_id` stops at `src` and `dst`) | `SimulationConfig.check_response` | every allocator filters candidates; the simulator re-checks every `Response`, even from external programs |
 | Section 7 kinematics + door times | [src/core/elevator.py](src/core/elevator.py), [src/core/dd_core.py](src/core/dd_core.py) | analytic trapezoid/triangle profile, exact at any time step |
 | Seeded `boarding_time_s` (normal, clamped at `min`) | `Simulator._dispatch` | one standard-normal draw per request from `Random(seed)`, in request order, so it is the same for every algorithm |
@@ -79,7 +79,7 @@ flowchart LR
 | `output.csv` (Section 12) | [src/core/metrics.py](src/core/metrics.py) | exact 7-column header, 3 rows per request, consistency checker in tests |
 
 **Three independent modules.** The algorithm package [src/algorithm/](src/algorithm/) imports nothing
-from the simulator or generator (a test enforces this). It keeps its own model of each car, corrected
+from the simulator or generator (a test enforces this). It keeps its own model of each elevator, corrected
 by `ElevatorState` reports. The simulator reaches it only through contract messages, in-process
 (`--algorithm dd|scan|fcfs`) or as any external JSON Lines program (`--algorithm external`). Both paths
 produce byte-identical `output.csv` files.
@@ -94,28 +94,28 @@ The GUI has two views. Toggle between them with the **3D race view / Engineering
 
 ![Live dashboard: four shafts, waiting passengers labelled destination·car, live KPIs](docs/results/dashboard.png)
 
-- **Multi-car shaft monitor.** Live car positions, direction arrows, door animation, load bars and
+- **Multi-elevator shaft monitor.** Live elevator positions, direction arrows, door animation, load bars and
   queued stops. Each waiting passenger is shown as `↑destination·car`, as on a real DD hall panel.
 - **Live KPIs.** Average wait, average and total travel time, p95 wait, completed requests and stops made.
 - **Controls.** Start, pause, single step, speed 1–100×, algorithm, traffic profile and rate, and
   **manual destination calls** (*From → To → Call*).
-- **Cabin telemetry & sensors.** For each car, every tick:
+- **Cabin telemetry & sensors.** For each elevator, every tick:
   | Sensor | Meaning |
   |---|---|
   | `current_speed` | Signed encoder speed in floors/s, ramped through accel/decel |
-  | `position` | Car position in floors |
+  | `position` | Elevator position in floors |
   | `weight_load_kg` | Sum of passenger masses, each ~N(75, 12) kg and deterministic per request |
   | `vibration_level` | RMS m/s², rises with speed and door motion |
   | `door_obstructed` | Light-curtain fault flag |
 
   Derived alerts: `DOOR_OBSTRUCTED`, `OVERLOAD`, `HIGH_VIBRATION`.
-- **Door-obstruction fault injection.** **Block** holds a car's doors open at its floor. Every allocator
-  then adds a **10⁶ s dynamic penalty** to that car (`OBSTRUCTED_PENALTY` in
-  [src/core/allocator.py](src/core/allocator.py)), so it receives no new calls unless every car is blocked.
+- **Door-obstruction fault injection.** **Block** holds an elevator's doors open at its floor. Every allocator
+  then adds a **10⁶ s dynamic penalty** to that elevator (`OBSTRUCTED_PENALTY` in
+  [src/core/allocator.py](src/core/allocator.py)), so it receives no new calls unless every elevator is blocked.
   **Clear** releases it.
 
-  ![ESP32 HIL mode with a door-obstruction fault on car C](docs/results/dashboard_esp32_fault.png)
-  *ESP32 mode: the header shows link status, `/health` RTT and a sparkline. Car C is blocked (⚠ DOOR).*
+  ![ESP32 HIL mode with a door-obstruction fault on elevator C](docs/results/dashboard_esp32_fault.png)
+  *ESP32 mode: the header shows link status, `/health` RTT and a sparkline. Elevator C is blocked (⚠ DOOR).*
 - **Algorithm comparison.** **Compare all algorithms** replays the live run's exact calls through FCFS,
   SCAN and DD and shows per-KPI bar charts and DD's relative change.
 
@@ -133,7 +133,7 @@ Three glass towers stand side by side and replay the **same calls on the same cl
 | 2 | **SCAN** | One-Way Sweep |
 | 3 | **DD** | Same Destination Together |
 
-- **Passenger avatars** wait at the floors and ride the cars. They are coloured by destination floor
+- **Passenger avatars** wait at the floors and ride the elevators. They are coloured by destination floor
   on a ramp legend.
 - **HUD.** "ELEVATOR RACE" panel with one lane per algorithm. Each lane has a live **progress bar**
   (passengers delivered out of the total), average wait, stops, and the finishing place.
@@ -196,7 +196,7 @@ flowchart LR
 ```
 
 In `LOCAL` and `EXTERNAL` mode the algorithm only ever sees contract messages. In `ESP32` mode the
-simulator sends the firmware exact car snapshots (with each car's own physics) of the cars that serve
+simulator sends the firmware exact elevator snapshots (with each elevator's own physics) of the elevators that serve
 both floors; the board is stateless, so each request carries the full state. Full diagrams are in [docs/HLD.md](docs/HLD.md) (components, runtime sequence,
 PC ↔ ESP32 data flow) and [docs/LLD.md](docs/LLD.md) (class diagram, elevator state machine).
 
@@ -229,7 +229,7 @@ emulator, `tests/`, `docs/` and `data/` (contract configs, sample traffic and sa
 
 #### 2 · Optimisation problem formulation
 [docs/optimization_problem.md](docs/optimization_problem.md) defines the setting, the physical
-parameters, the per-car state variables, the decision variables, the objective (minimise Σ total time
+parameters, the per-elevator state variables, the decision variables, the objective (minimise Σ total time
 = arrival − call), the constraints (capacity, direction consistency, online causality and irrevocable
 assignment) and the online approximation the DD algorithm uses.
 
@@ -248,23 +248,23 @@ the output schemas.
 #### 5 · Destination Dispatch allocation algorithm
 - [src/core/dd_core.py](src/core/dd_core.py) is the **portable DD core** and the single source of truth.
   - **Routing rule:** `next_stop()` and `service_stop()` implement a destination-aware selective collective.
-  - **Cost model:** `simulate()` → `marginal_cost()` → `choose_elevator()`. For each car *k* it computes
+  - **Cost model:** `simulate()` → `marginal_cost()` → `choose_elevator()`. For each elevator *k* it computes
     Δₖ = cost(route + new call) − cost(route). The new passenger's journey plus the delay imposed on
     existing riders gives `argmin Δₖ`, with ties going to the lowest id.
   - It is MicroPython-safe: no `typing`, `dataclasses` or `enum`, only plain `dict`/`list`. An AST
     test enforces this.
 - [src/core/allocator.py](src/core/allocator.py) defines `Allocator` (ABC) and three strategies:
-  `DestinationDispatchAllocator`, `ScanAllocator` and `FCFSAllocator`. Each one considers only cars
+  `DestinationDispatchAllocator`, `ScanAllocator` and `FCFSAllocator`. Each one considers only elevators
   whose `floors` contain both `src` and `dst`, and applies the door-fault penalty.
 - [src/algorithm/service.py](src/algorithm/service.py) wraps them as the standalone contract
-  algorithm (`AllocatorService`), with its own per-car model corrected by `ElevatorState` reports.
+  algorithm (`AllocatorService`), with its own per-elevator model corrected by `ElevatorState` reports.
 - [src/core/routing.py](src/core/routing.py) defines `CollectivePolicy` (DD, SCAN) and
-  `SequentialPolicy` (FCFS, no ride sharing); routing is a property of the simulated car.
+  `SequentialPolicy` (FCFS, no ride sharing); routing is a property of the simulated elevator.
 - Complexity and the reasoning behind the design are in [docs/algorithm.md](docs/algorithm.md).
 
 #### 6 · JSON simulation config
 Any contract `SimulationConfig` file works, e.g. [data/sim_config.json](data/sim_config.json) (this
-project's tower: floors −2…19, three local cars and an express car `E4` serving 0 and 10–19) or the
+project's tower: floors −2…19, three local elevators and an express elevator `E4` serving 0 and 10–19) or the
 contract's own [data/example.config.json](data/example.config.json). Loading runs the JSON schema and
 the Section 13 rules ([src/core/config.py](src/core/config.py)).
 
@@ -281,7 +281,7 @@ link, output paths) are command-line flags with defaults in `SimConfig`; they ne
 #### 7 · Time-based request generator & traffic profiles
 [src/generator/request_generator.py](src/generator/request_generator.py) is a standalone CLI that
 turns a config into a contract `requests.csv` (Poisson arrivals, ids `R1…`, unique ascending
-`time_s`). It only emits requests that some car can serve (rule 6), so an express car never gets a
+`time_s`). It only emits requests that some elevator can serve (rule 6), so an express elevator never gets a
 trip to a floor it skips.
 
 | Profile | Mix |
@@ -296,7 +296,7 @@ trip to a floor it skips.
   dispatches each call at its exact `time_s` and integrates the kinematics analytically, so results
   do not depend on the tick. The run drains until every passenger is delivered.
   `compare_algorithms()` replays one call list through all three algorithms.
-- [src/core/elevator.py](src/core/elevator.py) is the per-car state machine: Section 7 motion
+- [src/core/elevator.py](src/core/elevator.py) is the per-elevator state machine: Section 7 motion
   (accelerate, cruise, decelerate), door times, per-passenger boarding, skipped floors, the sensors
   and the obstruction hold.
 - [src/simulator/race.py](src/simulator/race.py) runs three simulators in lock-step and records compact
@@ -306,7 +306,7 @@ trip to a floor it skips.
   `GET /api/export/output.csv`.
 - [src/gui/static/index.html](src/gui/static/index.html) is the single-page UI: the 2D engineering
   view and the Three.js 3D race. Floors are labelled with their contract numbers (basements are
-  negative), cars with their contract ids, and floors a car skips are hatched in its shaft.
+  negative), elevators with their contract ids, and floors an elevator skips are hatched in its shaft.
 
 #### 9 · Testing strategy & pytest suite
 [docs/testing_strategy.md](docs/testing_strategy.md) describes the test pyramid, the edge-case matrix,
@@ -317,10 +317,10 @@ the HIL procedure and the quality gates. Current suite: **252 tests, 251 passed,
 | `test_contract_schema.py` | 58 | Schema = CONTRACT.md, extra keys and bad types rejected at every level, both `Floors` forms, **all 8 Section 13 rules** |
 | `test_dd_core.py` | 31 | Routing rule, Section 7 travel times, braking distance, marginal cost, wire protocol |
 | `test_generator.py` | 23 | Profiles, metadata hints, rule 6, exact `requests.csv` format, malformed files, CLI |
-| `test_allocators.py` | 21 | Candidate filtering by elevator floors, SCAN per-car range, DD per-car physics |
+| `test_allocators.py` | 21 | Candidate filtering by elevator floors, SCAN per-elevator range, DD per-elevator physics |
 | `test_elevator.py` | 21 | Analytic trip timing, **time-step independence**, speed profile, boarding times, express skips |
 | `test_simulator.py` | 19 | Exactly-once 3 rows per request, Section 12 timing, seeded boarding, rule 6, **DD < SCAN < FCFS** |
-| `test_dashboard.py` | 14 | API, controls, `output.csv` export, example config with basement + express car |
+| `test_dashboard.py` | 14 | API, controls, `output.csv` export, example config with basement + express elevator |
 | `test_bridge_hil.py` | 13 | Emulator HIL, firmware == local (byte-identical `output.csv`), fallback, circuit breaker |
 | `test_sensors.py` | 13 | Speed ramp, weight, vibration, alerts, obstruction hold, stall detection |
 | `test_config.py` | 12 | Runtime settings, metadata-derived defaults |
@@ -344,8 +344,8 @@ See [Output format](#-output-format-contract-section-12--requirement-10).
 
 Protocol: HTTP `POST /allocate` and `GET /health`; BLE Nordic UART Service (RX `6E400002-…`, TX
 `6E400003-…`) with newline-framed JSON. If the board cannot join WiFi it starts its own access point
-`ESP32-DD-Allocator`. Each car snapshot carries its own physics (`phys`), and the bridge sends only cars
-that stop at both floors, so the board's answer always satisfies rule 8. A blocked (faulted) car is
+`ESP32-DD-Allocator`. Each elevator snapshot carries its own physics (`phys`), and the bridge sends only elevators
+that stop at both floors, so the board's answer always satisfies rule 8. A blocked (faulted) elevator is
 withheld from the board.
 
 #### 12 · Results & conclusion
@@ -359,8 +359,8 @@ HIL latency, a template for the physical-board run, and the engineering trade-of
 
 ## 📊 Benchmark results & key findings
 
-**Setup:** [data/sim_config.json](data/sim_config.json) (floors −2…19, cars E1–E3 serve every floor
-at 1 floor/s and 0.5 floors/s², express car E4 serves 0 and 10–19 at 1.6 floors/s), 12 calls/min
+**Setup:** [data/sim_config.json](data/sim_config.json) (floors −2…19, elevators E1–E3 serve every floor
+at 1 floor/s and 0.5 floors/s², express elevator E4 serves 0 and 10–19 at 1.6 floors/s), 12 calls/min
 Poisson for 30 min, drained to completion, mean of 3 seeds. Every algorithm runs through the contract
 interface. Source: [docs/results/benchmark_mean.csv](docs/results/benchmark_mean.csv).
 
@@ -422,7 +422,7 @@ measure protocol overhead on a PC, not on a physical ESP32. The physical-board t
    lobby passengers by destination cuts the average ride by 42.5 %.
 2. **DD also waits less and tames the tail.** Its average wait is lower than SCAN's on every profile,
    its P95 wait is 28–42 % lower and its max wait 45–56 % lower.
-3. **Stops.** DD makes 1–7 % more stops than SCAN, because it spreads calls over more cars, and
+3. **Stops.** DD makes 1–7 % more stops than SCAN, because it spreads calls over more elevators, and
    15–27 % fewer than FCFS.
 4. **Energy cost.** DD travels 34–66 % more floors than SCAN for the same reason. An energy term
    (λ·Δfloors) in the cost would be the next tuning step.
@@ -491,7 +491,7 @@ smart-elevator/
 │   ├── main.py                    ③ simulator CLI: --config --requests --algorithm --output
 │   ├── benchmark.py               multi-profile benchmark, load sweep, HIL latency, charts
 │   ├── algorithm/                 ② standalone allocator (no simulator/generator imports)
-│   │   ├── service.py             AllocatorService: internal car model, Request → Response
+│   │   ├── service.py             AllocatorService: internal elevator model, Request → Response
 │   │   └── __main__.py            JSON Lines runner: python -m src.algorithm
 │   ├── core/
 │   │   ├── contract.py            schema validation, requests.csv / output.csv I/O
@@ -682,7 +682,7 @@ stdin: ElevatorState / Request lines        stdout: one Response line per Reques
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/api/state` | Full live state: cars, sensors, waiting passengers, KPIs, ESP32 link |
+| GET | `/api/state` | Full live state: elevators, sensors, waiting passengers, KPIs, ESP32 link |
 | POST | `/api/control` | Start, pause, step, reset, speed, algorithm, profile, mode, door block/clear |
 | POST | `/api/call` | Manual destination call `{src, dst}` (validated by rule 6) |
 | GET / POST | `/api/compare` | Last / new FCFS vs SCAN vs DD comparison |
