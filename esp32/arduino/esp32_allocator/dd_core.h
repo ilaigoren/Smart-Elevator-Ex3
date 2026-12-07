@@ -13,7 +13,7 @@
 
 namespace dd {
 
-static const double EPS = 1e-6;
+static const double DD_EPS = 1e-6;
 static const double BIG = 1e12;
 static const int MAX_ITERS = 1000;
 static const int NEW_ID = -1;
@@ -55,15 +55,15 @@ struct SimResult {
 };
 
 inline int sgn(double x) {
-  if (x > EPS) return 1;
-  if (x < -EPS) return -1;
+  if (x > DD_EPS) return 1;
+  if (x < -DD_EPS) return -1;
   return 0;
 }
 
 inline bool ahead(double f, double pos, int d, bool include_here) {
   double delta = (f - pos) * d;
-  if (delta > EPS) return true;
-  return include_here && fabs(f - pos) <= EPS;
+  if (delta > DD_EPS) return true;
+  return include_here && fabs(f - pos) <= DD_EPS;
 }
 
 inline int pdir(const Wait& w) { return sgn((double)(w.target - w.src)); }
@@ -77,7 +77,7 @@ inline Stop scan(double pos, int d, bool include_here, const Rider* riders, int 
   for (int i = 0; i < nr; ++i) {
     if (ahead(riders[i].target, pos, d, include_here)) {
       double dist = fabs(riders[i].target - pos);
-      if (!found || dist < best_dist - EPS) { found = true; best = riders[i].target; best_dist = dist; }
+      if (!found || dist < best_dist - DD_EPS) { found = true; best = riders[i].target; best_dist = dist; }
     }
   }
   bool has_space = load < cap;
@@ -85,7 +85,7 @@ inline Stop scan(double pos, int d, bool include_here, const Rider* riders, int 
     for (int i = 0; i < nw; ++i) {
       if (pdir(waiting[i]) == d && ahead(waiting[i].src, pos, d, include_here)) {
         double dist = fabs(waiting[i].src - pos);
-        if (!found || dist < best_dist - EPS) { found = true; best = waiting[i].src; best_dist = dist; }
+        if (!found || dist < best_dist - DD_EPS) { found = true; best = waiting[i].src; best_dist = dist; }
       }
     }
   }
@@ -97,7 +97,7 @@ inline Stop scan(double pos, int d, bool include_here, const Rider* riders, int 
     for (int i = 0; i < nw; ++i) {
       if (pdir(waiting[i]) == -d && ahead(waiting[i].src, pos, d, include_here)) {
         double dist = fabs(waiting[i].src - pos);
-        if (!ffound || dist > far_dist + EPS) { ffound = true; far = waiting[i].src; far_dist = dist; }
+        if (!ffound || dist > far_dist + DD_EPS) { ffound = true; far = waiting[i].src; far_dist = dist; }
       }
     }
     if (ffound) return Stop{true, far, d};
@@ -112,20 +112,20 @@ inline Stop next_stop(double pos, int d, bool moving, const Rider* riders, int n
   if (d == 0) {
     if (here_ok) {
       for (int i = 0; i < nw; ++i)
-        if (fabs(waiting[i].src - pos) <= EPS) return Stop{true, waiting[i].src, 0};
+        if (fabs(waiting[i].src - pos) <= DD_EPS) return Stop{true, waiting[i].src, 0};
     }
     bool found = false;
     int best = 0;
     double best_dist = 0.0;
     for (int i = 0; i < nr; ++i) {
       double dist = fabs(riders[i].target - pos);
-      if (!found || dist < best_dist - EPS || (fabs(dist - best_dist) <= EPS && riders[i].target < best)) {
+      if (!found || dist < best_dist - DD_EPS || (fabs(dist - best_dist) <= DD_EPS && riders[i].target < best)) {
         found = true; best = riders[i].target; best_dist = dist;
       }
     }
     for (int i = 0; i < nw; ++i) {
       double dist = fabs(waiting[i].src - pos);
-      if (!found || dist < best_dist - EPS || (fabs(dist - best_dist) <= EPS && waiting[i].src < best)) {
+      if (!found || dist < best_dist - DD_EPS || (fabs(dist - best_dist) <= DD_EPS && waiting[i].src < best)) {
         found = true; best = waiting[i].src; best_dist = dist;
       }
     }
@@ -144,7 +144,7 @@ inline int service_stop(int f, int d, const Rider* riders, int nr, const Wait* w
   int n_remaining = 0;
   int first_remaining_target = 0;
   for (int i = 0; i < nr; ++i) {
-    if (fabs((double)(riders[i].target - f)) <= EPS) {
+    if (fabs((double)(riders[i].target - f)) <= DD_EPS) {
       alight[(*na)++] = riders[i].rid;
     } else {
       if (n_remaining == 0) first_remaining_target = riders[i].target;
@@ -155,7 +155,7 @@ inline int service_stop(int f, int d, const Rider* riders, int nr, const Wait* w
   int here[MAX_PAX];
   int nh = 0;
   for (int i = 0; i < nw; ++i)
-    if (fabs((double)(waiting[i].src - f)) <= EPS) here[nh++] = i;
+    if (fabs((double)(waiting[i].src - f)) <= DD_EPS) here[nh++] = i;
 
   int new_d = 0;
   bool decided = false;
@@ -185,7 +185,7 @@ inline int service_stop(int f, int d, const Rider* riders, int nr, const Wait* w
 
 // ------------------------------------------------------------ kinematics
 inline double travel_time(double dist, double v0, double vmax, double acc) {
-  if (dist <= EPS) return 0.0;
+  if (dist <= DD_EPS) return 0.0;
   if (v0 > vmax) v0 = vmax;
   double vp = sqrt(acc * dist + 0.5 * v0 * v0);
   if (vp > vmax) vp = vmax;
@@ -237,7 +237,7 @@ inline SimResult simulate(const CarState& car, bool has_extra = false,
   while (nr > 0 || nw > 0) {
     if (++it > MAX_ITERS) return out;
     double scan_pos = pos;
-    if (moving && d != 0) scan_pos = pos + d * (stop_distance(v0, p.acc) - 2.0 * EPS);
+    if (moving && d != 0) scan_pos = pos + d * (stop_distance(v0, p.acc) - 2.0 * DD_EPS);
     Stop ns = next_stop(scan_pos, d, moving, riders, nr, waiting, nw, load, cap);
     if (!ns.valid) return out;
     int f = ns.floor;
@@ -261,7 +261,7 @@ inline SimResult simulate(const CarState& car, bool has_extra = false,
     Wait nw_buf[MAX_PAX];
     int nnr = 0, nnw = 0;
     for (int i = 0; i < nr; ++i)
-      if (fabs((double)(riders[i].target - f)) > EPS) nr_buf[nnr++] = riders[i];
+      if (fabs((double)(riders[i].target - f)) > DD_EPS) nr_buf[nnr++] = riders[i];
     for (int i = 0; i < nw; ++i) {
       if (contains(board, nb, waiting[i].rid)) {
         nr_buf[nnr++] = Rider{waiting[i].target, waiting[i].rid};
