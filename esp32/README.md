@@ -78,6 +78,29 @@ knows nothing about per-car floor sets, so the PC bridge sends **only the cars t
 `src` and `dst`**, and `elevator_id` is the car's index. The board is stateless: every request
 carries the full snapshot of those cars.
 
+## Live view in the dashboard
+
+```bash
+python -m src.gui.dashboard --esp32-host 192.168.1.50 --open
+```
+Open **ESP32 Live** in the header (or go straight to `http://127.0.0.1:8765/#esp32`), then press
+**Connect**. The dashboard server forwards every request to the board, so the browser needs no CORS
+and the firmware needs no change. The view shows:
+
+- **Link:** online/offline status, firmware version, algorithm, the board's request and error
+  counters, and the `/health` round-trip time (polled every second while the view is open).
+- **Call tester:** sends one destination call. The elevator states sent with it come from the
+  running simulation, from a private busy building, or from idle cars. The PC reference decision is
+  computed on the **same payload** the board received, so `MATCH` is a direct parity check.
+- **TX / RX inspector:** the exact JSON sent to `POST /allocate` and the raw JSON body the board
+  returned, with the HTTP status, round-trip time and byte counts. Each panel has a pretty/summary
+  toggle and a Copy JSON button.
+- **Broadcast log:** every transaction. Click a row to load it into the inspector. **Run live batch**
+  sends N random calls one at a time.
+
+The inspector never changes the live simulation. With no board connected it shows
+`DISCONNECTED`/`OFFLINE`, and the rest of the dashboard keeps working.
+
 ## No board? Use the emulator
 
 ```bash

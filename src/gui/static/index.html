@@ -165,6 +165,79 @@
   .chip.gain { color: var(--good); border-color: rgba(63,185,80,.45); }
   .chip.loss { color: var(--bad); border-color: rgba(248,81,73,.45); }
   @media (prefers-reduced-motion: reduce) { #rWin { animation: none; } }
+  /* ---------------------------------------------------------- ESP32 live view */
+  #hwView { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 18px 22px; }
+  #hwView .hw-grid { display: grid; gap: 12px; grid-template-columns: minmax(300px, 380px) 1fr; margin-bottom: 12px; }
+  #hwView .hw-io { display: grid; gap: 12px; grid-template-columns: 1fr 1fr; margin-bottom: 12px; }
+  @media (max-width: 1000px) { #hwView .hw-grid, #hwView .hw-io { grid-template-columns: 1fr; } }
+  #hwView section { min-width: 0; }
+  #hwView h2 { display: flex; align-items: center; gap: 8px; }
+  #hwView h2 .sp { flex: 1; }
+  .hw-link { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; margin-bottom: 12px; }
+  .hw-link input#hwHost { width: 140px; font-family: var(--mono); }
+  .hw-link input#hwPort { width: 70px; }
+  .hw-badge { font: 700 12px var(--mono); padding: 4px 10px; border-radius: 999px; letter-spacing: .5px;
+    border: 1px solid var(--line); color: var(--muted); display: inline-flex; align-items: center; gap: 7px; }
+  .hw-badge i { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .hw-badge.on { color: var(--good); border-color: rgba(63,185,80,.5); }
+  .hw-badge.on i { background: var(--good); box-shadow: 0 0 8px var(--good); animation: hwPulse 1.6s ease-in-out infinite; }
+  .hw-badge.off { color: var(--bad); border-color: rgba(248,81,73,.5); }
+  .hw-badge.off i { background: var(--bad); }
+  @keyframes hwPulse { 50% { opacity: .35; } }
+  .hw-tiles { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; flex: 1 1 100%; }
+  @media (max-width: 900px) { .hw-tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  .hw-tiles .metric .v { font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hw-tiles .metric.flash .v { animation: hwFlash .6s; }
+  @keyframes hwFlash { from { color: var(--accent); } }
+  #hwSpark { width: 150px; height: 34px; position: static; }
+  .sw { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; cursor: pointer; user-select: none; }
+  .sw input { accent-color: var(--good); }
+  .hw-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+  .hw-presets button { font-size: 12px; padding: 4px 9px; }
+  .hw-verdict { display: grid; grid-template-columns: 1fr auto 1fr; gap: 10px; align-items: stretch; margin-bottom: 10px; }
+  .hw-pick { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; text-align: center; }
+  .hw-pick .k { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .8px; }
+  .hw-pick .v { font: 700 30px var(--mono); margin-top: 2px; }
+  .hw-pick .s { color: var(--muted); font: 11px var(--mono); }
+  .hw-mid { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; min-width: 110px; }
+  .parity { font: 700 12px var(--mono); padding: 4px 10px; border-radius: 4px; letter-spacing: .6px; }
+  .parity.ok { background: var(--good); color: #04130a; }
+  .parity.bad { background: var(--bad); color: #fff; }
+  .parity.err { background: var(--warn); color: #1a1300; }
+  .parity.none { color: var(--muted); border: 1px solid var(--line); }
+  .hw-costs td, .hw-costs th { text-align: right; }
+  .hw-costs td:first-child, .hw-costs th:first-child { text-align: left; }
+  .hw-costs tr.esp td:first-child::after { content: " ◀ ESP32"; color: var(--accent); }
+  .hw-costs tr.ref td:first-child::before { content: "★ "; color: var(--good); }
+  .io-head { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; font: 12px var(--mono); color: var(--muted); margin-bottom: 8px; }
+  .io-head b { color: var(--text); font-weight: 600; }
+  .io-head .m { font-weight: 700; padding: 1px 6px; border-radius: 3px; background: var(--panel2); border: 1px solid var(--line); color: var(--accent); }
+  .io-head .st.ok { color: var(--good); } .io-head .st.bad { color: var(--bad); }
+  pre.json { margin: 0; background: #0b0e13; border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px;
+    font: 12px/1.45 var(--mono); max-height: 380px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
+  pre.json .k { color: #79c0ff; } pre.json .s { color: #a5d6ff; } pre.json .n { color: #f2b84b; }
+  pre.json .b { color: #d2a8ff; } pre.json .z { color: var(--muted); } pre.json .e { color: var(--bad); }
+  .tx-tag { color: #0b0f14; background: #58a6ff; font: 700 10px var(--mono); padding: 2px 6px; border-radius: 3px; }
+  .rx-tag { color: #0b0f14; background: var(--good); font: 700 10px var(--mono); padding: 2px 6px; border-radius: 3px; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .seg button { border: 0; border-radius: 0; padding: 3px 9px; font-size: 11px; background: var(--panel2); }
+  .seg button.sel { background: var(--accent); color: #1a1300; font-weight: 600; }
+  .hw-logwrap { max-height: 340px; overflow-y: auto; border: 1px solid var(--line); border-radius: 6px; }
+  .hw-log thead th { position: sticky; top: 0; background: var(--panel); z-index: 1; }
+  .hw-log tbody tr { cursor: pointer; }
+  .hw-log tbody tr:hover td { background: var(--panel2); }
+  .hw-log tbody tr.sel td { background: rgba(242,184,75,.12); }
+  .hw-log tbody tr.new td { animation: hwRow 1.2s; }
+  @keyframes hwRow { from { background: rgba(63,185,80,.22); } }
+  .hw-log td.p-ok { color: var(--good); font-weight: 600; } .hw-log td.p-bad { color: var(--bad); font-weight: 700; }
+  .hw-log td.p-err { color: var(--warn); font-weight: 600; }
+  .hw-batch { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .hw-batch input { width: 58px; }
+  .hw-prog { flex: 1 1 140px; height: 6px; background: var(--panel2); border-radius: 3px; overflow: hidden; min-width: 100px; }
+  .hw-prog i { display: block; height: 100%; width: 0; background: var(--good); transition: width .2s; }
+  .hw-note { color: var(--muted); font-size: 11px; margin-top: 8px; }
+  .hw-empty { color: var(--muted); text-align: center; padding: 18px; font-size: 12px; }
+  @media (prefers-reduced-motion: reduce) { .hw-badge.on i, .hw-log tbody tr.new td, .hw-tiles .metric.flash .v { animation: none; } }
 </style>
 </head>
 <body>
@@ -182,6 +255,7 @@
   <span class="clock" id="clock">0.0 s</span>
   <div class="hdr-actions">
     <button class="primary" id="btnView" title="Switch between the 3D race and the engineering view">3D race view</button>
+    <button id="btnHw" title="Live ESP32 monitor &amp; TX/RX inspector for the real board">ESP32 Live</button>
     <button id="btnCompare" title="Run the loaded traffic through FCFS, SCAN and DD">Compare all algorithms</button>
     <a class="btn" id="btnCsv" href="/api/export/output.csv" download="output.csv"
        title="Unified request list + stop events of the current run">Download output CSV</a>
@@ -302,6 +376,90 @@
     </div>
   </div>
   </div>
+</div>
+
+<div id="hwView" hidden>
+  <section style="margin-bottom:12px">
+    <h2>ESP32 link <span class="sp"></span><span class="sub" style="text-transform:none;letter-spacing:0">proxied by this dashboard · the browser never talks to the board directly</span></h2>
+    <div class="hw-link">
+      <span class="hw-badge" id="hwBadge"><i></i><span id="hwBadgeTxt">DISCONNECTED</span></span>
+      <label>IP</label><input id="hwHost" spellcheck="false" autocomplete="off">
+      <label>Port</label><input id="hwPort" type="number" min="1" max="65535" value="80">
+      <button class="primary" id="hwConnect">Connect</button>
+      <label class="sw"><input type="checkbox" id="hwAuto"> Auto-poll 1 s</label>
+      <canvas id="hwSpark" width="300" height="68" title="health round trip, last 40 polls"></canvas>
+      <div class="hw-tiles">
+        <div class="metric"><div class="v" id="hwVer">–</div><div class="k">firmware</div></div>
+        <div class="metric"><div class="v" id="hwAlgo">–</div><div class="k">algorithm</div></div>
+        <div class="metric" id="hwReqTile"><div class="v" id="hwReq">–</div><div class="k">board requests</div></div>
+        <div class="metric"><div class="v" id="hwErr">–</div><div class="k">board errors</div></div>
+        <div class="metric"><div class="v" id="hwRtt">–</div><div class="k">health RTT (ms)</div></div>
+        <div class="metric"><div class="v" id="hwCompute">–</div><div class="k">last / max compute (µs)</div></div>
+      </div>
+    </div>
+    <div class="hw-note" id="hwLinkMsg">Enter the board's IP and press Connect.</div>
+  </section>
+
+  <div class="hw-grid">
+    <section>
+      <h2>Call tester</h2>
+      <div class="row"><label>From</label><select id="hwSrc"></select><label>To</label><select id="hwDst"></select>
+        <button id="hwSwap" class="mini" title="swap floors">⇅</button></div>
+      <div class="row"><label>Elevator state</label>
+        <select id="hwPreset">
+          <option value="busy">Busy building (loaded, moving cars)</option>
+          <option value="live">Live simulation (as it is now)</option>
+          <option value="idle">Idle (cars parked)</option>
+        </select></div>
+      <div class="row hw-presets" id="hwQuick"></div>
+      <div class="row"><button class="primary" id="hwSend" style="flex:1">Send to ESP32 ▶</button></div>
+      <div class="hw-note">The PC reference decision is computed on the <b>exact payload</b> sent to the board, so
+        <b>MATCH</b> means the firmware and <code>dd_core</code> agree bit for bit on the same input. The live run is never changed.</div>
+    </section>
+    <section>
+      <h2>Decision <span class="sp"></span><span id="hwDecMeta" class="sub" style="text-transform:none;letter-spacing:0;font-family:var(--mono)"></span></h2>
+      <div class="hw-verdict">
+        <div class="hw-pick"><div class="k">ESP32-C6 chose</div><div class="v" id="hwEsp">–</div><div class="s" id="hwEspMs">&nbsp;</div></div>
+        <div class="hw-mid"><span class="parity none" id="hwParity">NO DATA</span><span class="sub" id="hwCostParity" style="font:11px var(--mono);color:var(--muted)"></span></div>
+        <div class="hw-pick"><div class="k">PC reference chose</div><div class="v" id="hwRef">–</div><div class="s" id="hwRefMs">&nbsp;</div></div>
+      </div>
+      <table class="hw-costs"><thead><tr><th>Car (in payload)</th><th>ESP32 cost (s)</th><th>PC cost (s)</th><th>|Δ|</th></tr></thead>
+        <tbody id="hwCosts"><tr><td colspan="4" class="hw-empty">Send a call to see per-car marginal costs.</td></tr></tbody></table>
+    </section>
+  </div>
+
+  <div class="hw-io">
+    <section>
+      <h2><span class="tx-tag">TX</span> Input sent to ESP32 <span class="sp"></span>
+        <span class="seg"><button data-fmt="pretty" class="sel">Pretty JSON</button><button data-fmt="summary">Summary</button></span>
+        <button class="mini" id="hwCopyTx">Copy JSON</button></h2>
+      <div class="io-head" id="hwTxHead">–</div>
+      <pre class="json" id="hwTx"><span class="z">nothing sent yet</span></pre>
+    </section>
+    <section>
+      <h2><span class="rx-tag">RX</span> Output received from ESP32 <span class="sp"></span>
+        <span class="seg"><button data-fmt="pretty" class="sel">Pretty JSON</button><button data-fmt="summary">Summary</button></span>
+        <button class="mini" id="hwCopyRx">Copy JSON</button></h2>
+      <div class="io-head" id="hwRxHead">–</div>
+      <pre class="json" id="hwRx"><span class="z">nothing received yet</span></pre>
+    </section>
+  </div>
+
+  <section>
+    <h2>Live broadcast log <span class="sp"></span><span id="hwLogStats" class="sub" style="text-transform:none;letter-spacing:0;font-family:var(--mono)"></span></h2>
+    <div class="hw-batch" style="margin-bottom:10px">
+      <button class="primary" id="hwBatch">Run live batch</button>
+      <input type="number" id="hwBatchN" min="1" max="200" value="15" title="requests in the batch"><label>requests</label>
+      <label>gap</label><input type="number" id="hwBatchGap" min="0" max="5000" step="50" value="250" title="pause between requests (ms)"><label>ms</label>
+      <span class="hw-prog"><i id="hwBatchBar"></i></span><span id="hwBatchTxt" style="font:12px var(--mono);color:var(--muted)"></span>
+      <button id="hwClear">Clear log</button>
+    </div>
+    <div class="hw-logwrap" id="hwLogWrap">
+      <table class="hw-log"><thead><tr><th>#</th><th>time</th><th>request</th><th>src → dst</th><th>state</th><th>cars</th>
+        <th>ESP32</th><th>PC</th><th>ms</th><th>parity</th></tr></thead>
+        <tbody id="hwLog"><tr><td colspan="10" class="hw-empty">No transactions yet · click a row to load its TX / RX into the inspector.</td></tr></tbody></table>
+    </div>
+  </section>
 </div>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
@@ -700,12 +858,17 @@ function setView(v) {
   if (v === "race" && !has3D) { toast("3D view needs the Three.js CDN (offline?) · showing engineering view"); v = "eng"; }
   view = v;
   $("raceView").hidden = v !== "race";
-  document.querySelector("main").hidden = v === "race";
+  $("hwView").hidden = v !== "hw";
+  document.querySelector("main").hidden = v !== "eng";
   $("btnView").textContent = v === "race" ? "Engineering view" : "3D race view";
-  $("btnView").classList.toggle("primary", v !== "race");
+  $("btnView").classList.toggle("primary", v === "eng");
+  $("btnHw").classList.toggle("primary", v === "hw");
+  window.dispatchEvent(new CustomEvent("viewchange", { detail: v }));
   if (v === "race") { initThree(); resize(); if (!race && !raceLoading) loadRace(); }
 }
 $("btnView").onclick = () => setView(view === "race" ? "eng" : "race");
+$("btnHw").onclick = () => setView(view === "hw" ? "eng" : "hw");
+window.setView = setView;
 $("rToEng").onclick = () => setView("eng");
 const origCompare = $("btnCompare").onclick;
 $("btnCompare").onclick = () => { setView("eng"); origCompare(); };
@@ -1400,8 +1563,314 @@ $("rRun").onclick = loadRace;
 
 // initial view: 3D race unless the URL asks for the engineering view or a comparison
 const wantEng = location.hash === "#compare" || location.hash === "#engineering";
+const wantHw = location.hash === "#esp32" || location.hash === "#hardware";
 if (has3D) { $("rProfile").value = "up_peak"; }
-setView(wantEng ? "eng" : "race");
+setView(wantHw ? "hw" : wantEng ? "eng" : "race");
+})();
+</script>
+<script>
+/* ======================================================================
+   ESP32 LIVE - link telemetry, call tester, TX/RX inspector, broadcast log
+   (all board traffic is proxied by the dashboard server: /api/hw/*)
+   ====================================================================== */
+(() => {
+const $ = id => document.getElementById(id);
+const LS_KEY = "smartElevator.hwEndpoint";
+let info = null, everConnected = false, lastReq = null, rtt = [];
+let entries = [], lastSeq = 0, epoch = null, selected = null, fmt = "pretty";
+let healthTimer = null, logTimer = null, healthBusy = false, batchOn = false, inited = false;
+
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+function hl(v) {                                   // tiny JSON syntax highlighter
+  const txt = typeof v === "string" ? v : JSON.stringify(v, null, 2);
+  return esc(txt).replace(/(&quot;(?:\\.|(?!&quot;)[^\\])*&quot;(\s*:)?|\b(?:true|false)\b|\bnull\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g, m => {
+    const c = m.startsWith("&quot;") ? (/:\s*$/.test(m) ? "k" : "s") : /^(true|false)$/.test(m) ? "b" : m === "null" ? "z" : "n";
+    return `<span class="${c}">${m}</span>`;
+  });
+}
+async function call(path, body) {
+  const r = await fetch(path, body ? { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body) } : {});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+  return j;
+}
+const ep = () => ({ host: $("hwHost").value.trim(), port: Number($("hwPort").value) || 80 });
+const carName = id => (info && info.cars[id]) || `#${id}`;
+const fmtMs = v => v == null ? "–" : v < 10 ? v.toFixed(2) : v.toFixed(1);
+const clock = t => new Date(t * 1000).toLocaleTimeString([], { hour12: false }) + "." + String(Math.floor(t * 1000) % 1000).padStart(3, "0");
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const parityOf = r => r.error ? ["ERROR", "err"] : r.match ? ["MATCH", "ok"] : ["MISMATCH", "bad"];
+
+// ------------------------------------------------------------------ init
+async function init() {
+  if (inited) return;
+  try { info = await call("/api/hw/info"); } catch (e) { $("hwLinkMsg").textContent = `dashboard API unavailable: ${e.message}`; return; }
+  inited = true;
+  const saved = JSON.parse(localStorage.getItem(LS_KEY) || "null");
+  $("hwHost").value = saved?.host || info.host; $("hwPort").value = saved?.port || info.port;
+  for (const sel of [$("hwSrc"), $("hwDst")]) {
+    sel.innerHTML = "";
+    for (const f of [...info.floors].reverse()) sel.add(new Option(f === info.lobby ? `${f} (L)` : f, f));
+  }
+  const lo = info.floors[0], hi = info.floors[info.floors.length - 1], L = info.lobby;
+  const mid = info.floors[Math.floor(info.floors.length / 2)];
+  $("hwSrc").value = L; $("hwDst").value = hi;
+  const quick = [[`Lobby → ${hi}`, L, hi], [`${hi} → Lobby`, hi, L], [`Lobby → ${mid}`, L, mid]];
+  if (lo < L) quick.push([`${lo} → Lobby`, lo, L]);
+  $("hwQuick").innerHTML = "";
+  for (const [label, s, d] of quick) {
+    const b = document.createElement("button"); b.textContent = label;
+    b.onclick = () => { $("hwSrc").value = s; $("hwDst").value = d; send({ src: s, dst: d }); };
+    $("hwQuick").appendChild(b);
+  }
+  const rnd = document.createElement("button"); rnd.textContent = "Random call";
+  rnd.onclick = () => send({ random: true });
+  $("hwQuick").appendChild(rnd);
+  await syncLog();
+}
+
+// ---------------------------------------------------------------- health
+function setBadge(state, text) {
+  $("hwBadge").className = "hw-badge " + ({ on: "on", off: "off" }[state] || "");
+  $("hwBadgeTxt").textContent = text;
+}
+async function checkHealth() {
+  if (healthBusy) return;
+  healthBusy = true;
+  const { host, port } = ep();
+  try {
+    const h = await call(`/api/hw/health?host=${encodeURIComponent(host)}&port=${port}`);
+    renderHealth(h);
+  } catch (e) {
+    setBadge("off", "OFFLINE");
+    $("hwLinkMsg").textContent = e.message.includes("invalid") ? e.message : `dashboard server unreachable (${e.message})`;
+  } finally { healthBusy = false; }
+}
+function renderHealth(h) {
+  const j = h.rx_json || {}, st = j.stats || {};
+  if (h.online) {
+    everConnected = true;
+    setBadge("on", "ONLINE");
+    $("hwLinkMsg").innerHTML = `Online · <span style="font-family:var(--mono)">GET ${esc(h.url)}</span> → HTTP ${h.status} in ${fmtMs(h.ms)} ms · ` +
+      `<span style="font-family:var(--mono)">${esc(h.rx_payload)}</span>`;
+    rtt.push(h.ms); if (rtt.length > 40) rtt.shift();
+  } else {
+    setBadge("off", everConnected ? "OFFLINE" : "DISCONNECTED");
+    $("hwLinkMsg").textContent = `No answer from ${h.url}: ${h.error || `HTTP ${h.status}`}. ` +
+      "Check the IP (Serial Monitor prints it), that the PC is on the same Wi-Fi, and that the board is powered.";
+    rtt.push(null); if (rtt.length > 40) rtt.shift();
+  }
+  $("hwVer").textContent = h.online ? j.version ?? "–" : "–";
+  $("hwAlgo").textContent = h.online ? j.algo ?? "–" : "–";
+  $("hwErr").textContent = h.online ? st.errors ?? "–" : "–";
+  $("hwRtt").textContent = h.online ? fmtMs(h.ms) : "–";
+  $("hwCompute").textContent = h.online ? `${st.last_compute_us ?? "–"} / ${st.max_compute_us ?? "–"}` : "–";
+  const req = h.online ? st.requests : null;
+  $("hwReq").textContent = req ?? "–";
+  if (req != null && lastReq != null && req !== lastReq) {
+    const t = $("hwReqTile"); t.classList.remove("flash"); void t.offsetWidth; t.classList.add("flash");
+  }
+  lastReq = req;
+  drawSpark();
+}
+function drawSpark() {
+  const c = $("hwSpark"), g = c.getContext("2d"), W = c.width, H = c.height;
+  g.clearRect(0, 0, W, H);
+  const vals = rtt.filter(v => v != null), max = Math.max(50, ...vals) * 1.15;
+  g.strokeStyle = "#2a333e"; g.lineWidth = 1; g.beginPath(); g.moveTo(0, H - 1); g.lineTo(W, H - 1); g.stroke();
+  g.strokeStyle = "#3fb950"; g.lineWidth = 2.5; g.beginPath();
+  let pen = false;
+  rtt.forEach((v, i) => {
+    const x = (i / 39) * W;
+    if (v == null) { pen = false; g.fillStyle = "#f85149"; g.fillRect(x - 2, H - 8, 4, 6); return; }
+    const y = H - 3 - (v / max) * (H - 8);
+    pen ? g.lineTo(x, y) : g.moveTo(x, y); pen = true;
+  });
+  g.stroke();
+}
+function setAuto(on) {
+  clearInterval(healthTimer); healthTimer = null;
+  if (on && !$("hwView").hidden) { checkHealth(); healthTimer = setInterval(checkHealth, 1000); }
+}
+
+// ------------------------------------------------------------------ send
+async function send(body) {
+  const { host, port } = ep();
+  $("hwSend").disabled = true;
+  try {
+    const rec = await call("/api/hw/allocate", { host, port, preset: $("hwPreset").value, ...body });
+    selected = rec.seq;
+    await syncLog();
+    show(entries.find(e => e.seq === rec.seq) || rec);
+    if (!healthTimer) checkHealth();             // refresh the board counters once
+    return rec;
+  } catch (e) {
+    $("hwDecMeta").textContent = `not sent: ${e.message}`;
+    throw e;
+  } finally { $("hwSend").disabled = false; }
+}
+$("hwSend").onclick = () => send({ src: Number($("hwSrc").value), dst: Number($("hwDst").value) }).catch(() => {});
+$("hwSwap").onclick = () => { const s = $("hwSrc").value; $("hwSrc").value = $("hwDst").value; $("hwDst").value = s; };
+
+// ------------------------------------------------------------- inspector
+function show(r) {
+  if (!r) return;
+  const [ptxt, pcls] = parityOf(r);
+  $("hwParity").className = "parity " + pcls; $("hwParity").textContent = ptxt;
+  $("hwEsp").textContent = r.esp_name ?? "–";
+  $("hwEspMs").textContent = r.error ? "no valid answer" : `round trip ${fmtMs(r.ms)} ms`;
+  $("hwRef").textContent = r.ref_name;
+  $("hwRefMs").textContent = `computed in ${fmtMs(r.ref_ms)} ms`;
+  $("hwCostParity").textContent = r.costs_match == null ? "" : r.costs_match
+    ? `costs equal · max |Δ| ${r.max_cost_diff.toExponential(1)}` : `costs differ · max |Δ| ${r.max_cost_diff.toFixed(4)}`;
+  $("hwDecMeta").textContent = `${r.request_id} · ${r.src} → ${r.dst} · ${r.preset} · ${clock(r.at)}`;
+  const cars = r.tx_payload.elevators;
+  $("hwCosts").innerHTML = cars.map((c, i) => {
+    const e = r.esp_costs ? r.esp_costs[i] : null, p = r.ref_costs[i];
+    const cls = [c.id === r.esp_id ? "esp" : "", c.id === r.ref_id ? "ref" : ""].join(" ");
+    return `<tr class="${cls}"><td>${esc(carName(c.id))}</td><td>${e == null ? "–" : Number(e).toFixed(3)}</td>` +
+      `<td>${p.toFixed(3)}</td><td>${e == null ? "–" : Math.abs(e - p).toExponential(1)}</td></tr>`;
+  }).join("");
+  $("hwTxHead").innerHTML = `<span class="m">${r.method}</span><b>${esc(r.url)}</b> · ${r.tx_bytes} B · ` +
+    `${cars.length} car${cars.length === 1 ? "" : "s"} · sim t = ${r.sim_time} s · state: ${esc(r.preset)}`;
+  const ok = r.status === 200 && !r.error;
+  $("hwRxHead").innerHTML = r.status == null
+    ? `<span class="st bad">no response</span> · ${esc(r.error || "")}`
+    : `<span class="st ${ok ? "ok" : "bad"}">HTTP ${r.status}</span> · ${fmtMs(r.ms)} ms · ${r.rx_bytes} B` +
+      (r.error ? ` · <span class="st bad">${esc(r.error)}</span>` : "");
+  renderIO(r);
+  for (const tr of $("hwLog").children) tr.classList.toggle("sel", Number(tr.dataset.seq) === r.seq);
+}
+function txSummary(r) {
+  const q = r.tx_payload.req, L = [`request   ${q.id}   src ${q.src} → dst ${q.dst}`,
+    `snapshot  ${r.preset} · sim t = ${r.sim_time} s · ${r.tx_payload.elevators.length} eligible car(s)`, ""];
+  for (const c of r.tx_payload.elevators) {
+    const arrow = c.dir > 0 ? "▲" : c.dir < 0 ? "▼" : "■";
+    L.push(`${carName(c.id).padEnd(4)} floor ${Number(c.pos).toFixed(2).padStart(6)} ${arrow} ${c.moving ? "moving" : "stopped"}` +
+      `  v ${Number(c.v).toFixed(2)}  busy ${Number(c.busy).toFixed(1)}s  riders ${c.riders.length}/${c.cap}` +
+      `  waiting ${c.waiting.length}` + (c.riders.length ? `  → [${c.riders.join(",")}]` : ""));
+  }
+  return L.join("\n");
+}
+function rxSummary(r) {
+  if (!r.rx_json) return r.error ? `error: ${r.error}` + (r.rx_payload ? `\n\nraw body:\n${r.rx_payload}` : "") : "(empty)";
+  const j = r.rx_json, L = [`elevator_id  ${j.elevator_id}  →  ${r.esp_name ?? "?"}` + (r.match ? "   (same as PC reference)" : ""),
+    `algo         ${j.algo ?? "–"}`, `compute      ${j.compute_us ?? "–"} µs on the board`,
+    `request_id   ${JSON.stringify(j.request_id)}`, ""];
+  (j.costs || []).forEach((c, i) => L.push(`cost ${carName(r.tx_payload.elevators[i]?.id).padEnd(4)} ${Number(c).toFixed(4).padStart(10)} s`));
+  return L.join("\n");
+}
+function renderIO(r) {
+  if (!r) return;
+  if (fmt === "pretty") {
+    $("hwTx").innerHTML = hl(r.tx_payload);
+    $("hwRx").innerHTML = r.rx_json ? hl(r.rx_json)
+      : r.rx_payload ? esc(r.rx_payload) : `<span class="e">${esc(r.error || "no response")}</span>`;
+  } else {
+    $("hwTx").textContent = txSummary(r);
+    $("hwRx").textContent = rxSummary(r);
+  }
+}
+const current = () => entries.find(e => e.seq === selected);
+for (const b of document.querySelectorAll("#hwView .seg button")) {
+  b.onclick = () => {
+    fmt = b.dataset.fmt;
+    for (const x of document.querySelectorAll("#hwView .seg button")) x.classList.toggle("sel", x.dataset.fmt === fmt);
+    renderIO(current());
+  };
+}
+async function copy(btn, text) {
+  try { await navigator.clipboard.writeText(text); }
+  catch { const t = document.createElement("textarea"); t.value = text; document.body.appendChild(t); t.select();
+    document.execCommand("copy"); t.remove(); }
+  const old = btn.textContent; btn.textContent = "Copied ✓"; setTimeout(() => btn.textContent = old, 1200);
+}
+$("hwCopyTx").onclick = () => { const r = current(); if (r) copy($("hwCopyTx"), JSON.stringify(r.tx_payload, null, 2)); };
+$("hwCopyRx").onclick = () => { const r = current(); if (r) copy($("hwCopyRx"), r.rx_json ? JSON.stringify(r.rx_json, null, 2) : r.rx_payload || r.error || ""); };
+
+// ------------------------------------------------------------------- log
+async function syncLog() {
+  let j;
+  try { j = await call(`/api/hw/log?since=${lastSeq}` + (epoch != null ? `&epoch=${epoch}` : "")); }
+  catch { return; }
+  if (epoch != null && j.epoch !== epoch) { entries = []; lastSeq = 0; }
+  epoch = j.epoch;
+  const known = new Set(entries.map(e => e.seq)), fresh = j.entries.filter(e => !known.has(e.seq));
+  entries.push(...fresh);
+  lastSeq = Math.max(lastSeq, ...entries.map(e => e.seq), 0);
+  if (fresh.length || !entries.length) renderLog(new Set(fresh.map(e => e.seq)));
+  if (!entries.length) { selected = null; }
+}
+function renderLog(fresh = new Set()) {
+  const body = $("hwLog");
+  if (!entries.length) {
+    body.innerHTML = `<tr><td colspan="10" class="hw-empty">No transactions yet · click a row to load its TX / RX into the inspector.</td></tr>`;
+    $("hwLogStats").textContent = "";
+    return;
+  }
+  body.innerHTML = [...entries].reverse().map(r => {
+    const [p, c] = parityOf(r);
+    return `<tr data-seq="${r.seq}" class="${r.seq === selected ? "sel" : ""} ${fresh.has(r.seq) && entries.length > 1 ? "new" : ""}">` +
+      `<td>${r.seq}</td><td>${clock(r.at)}</td><td>${esc(r.request_id)}</td><td>${r.src} → ${r.dst}</td><td>${esc(r.preset)}</td>` +
+      `<td>${r.tx_payload.elevators.length}</td><td>${esc(r.esp_name ?? "–")}</td><td>${esc(r.ref_name)}</td>` +
+      `<td>${fmtMs(r.ms)}</td><td class="p-${c}">${p}</td></tr>`;
+  }).join("");
+  const ok = entries.filter(e => !e.error), m = ok.filter(e => e.match).length, ms = ok.map(e => e.ms).sort((a, b) => a - b);
+  const avg = ms.length ? ms.reduce((a, b) => a + b, 0) / ms.length : null, p95 = ms.length ? ms[Math.min(ms.length - 1, Math.floor(ms.length * 0.95))] : null;
+  $("hwLogStats").textContent = `${entries.length} sent · ${m} match · ${ok.length - m} mismatch · ${entries.length - ok.length} errors` +
+    (avg != null ? ` · avg ${fmtMs(avg)} ms · p95 ${fmtMs(p95)} ms` : "");
+}
+$("hwLog").onclick = ev => {
+  const tr = ev.target.closest("tr[data-seq]"); if (!tr) return;
+  selected = Number(tr.dataset.seq); show(current());
+};
+$("hwClear").onclick = async () => {
+  try { const j = await call("/api/hw/clear", {}); epoch = j.epoch; } catch { return; }
+  entries = []; lastSeq = 0; selected = null; renderLog();
+};
+
+// ----------------------------------------------------------------- batch
+$("hwBatch").onclick = async () => {
+  if (batchOn) { batchOn = false; return; }
+  const n = Math.max(1, Math.min(200, Number($("hwBatchN").value) || 15));
+  const gap = Math.max(0, Math.min(5000, Number($("hwBatchGap").value) || 0));
+  batchOn = true; $("hwBatch").textContent = "Stop batch"; $("hwBatch").classList.remove("primary");
+  let ok = 0, bad = 0, err = 0, i = 0;
+  try {
+    for (; i < n && batchOn; i++) {
+      $("hwBatchTxt").textContent = `${i + 1} / ${n}`;
+      const r = await send({ random: true });
+      r.error ? err++ : r.match ? ok++ : bad++;
+      $("hwBatchBar").style.width = `${((i + 1) / n) * 100}%`;
+      if (gap && i + 1 < n && batchOn) await sleep(gap);
+    }
+    $("hwBatchTxt").textContent = `${batchOn ? "done" : "stopped"}: ${i} sent · ${ok} match · ${bad} mismatch · ${err} errors`;
+  } catch (e) {
+    $("hwBatchTxt").textContent = `stopped after ${i}: ${e.message}`;
+  } finally {
+    batchOn = false; $("hwBatch").textContent = "Run live batch"; $("hwBatch").classList.add("primary");
+  }
+};
+
+// ------------------------------------------------------------ link setup
+$("hwConnect").onclick = () => {
+  const e = ep();
+  localStorage.setItem(LS_KEY, JSON.stringify(e));
+  rtt = []; lastReq = null; everConnected = false; drawSpark();
+  $("hwAuto").checked = true; setAuto(true);
+};
+$("hwAuto").onchange = () => setAuto($("hwAuto").checked);
+for (const id of ["hwHost", "hwPort"]) $(id).addEventListener("keydown", e => { if (e.key === "Enter") $("hwConnect").click(); });
+
+function onView(v) {
+  clearInterval(logTimer); logTimer = null;
+  if (v !== "hw") { setAuto(false); return; }      // never poll the board in the background
+  init().then(() => { setAuto($("hwAuto").checked); logTimer = setInterval(syncLog, 2000); });
+}
+window.addEventListener("viewchange", e => onView(e.detail));
+if (!$("hwView").hidden) onView("hw");
+drawSpark();
 })();
 </script>
 </body>

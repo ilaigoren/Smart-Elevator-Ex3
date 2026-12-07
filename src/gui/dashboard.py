@@ -15,6 +15,8 @@ loaded traffic).  ``GET /api/export/output.csv`` downloads the contract
 ``GET /api/race?profile=up_peak&rate=12&duration=300&seed=42`` runs the
 three-way lock-step race (FCFS / SCAN / DD on one request list) and returns
 the time-stepped frames replayed by the 3D race view.
+``/api/hw/*`` backs the "ESP32 Live" monitor & I/O inspector (see
+:mod:`src.gui.hardware`): a proxy to the board plus the PC reference decision.
 """
 from __future__ import annotations
 
@@ -36,6 +38,7 @@ from ..core.esp32_bridge import BridgeError
 from ..generator.request_generator import RequestGenerator
 from ..simulator.engine import Simulator, compare_algorithms
 from ..simulator.race import run_race
+from .hardware import DEFAULT_HW_HOST, HardwareInspector
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -338,7 +341,7 @@ class LiveSession:
             return v
 
 
-def make_handler(session: LiveSession):
+def make_handler(session: LiveSession, hw: HardwareInspector):
     class Handler(BaseHTTPRequestHandler):
         def _send(self, raw: bytes, ctype: str, status: int = 200, extra: Optional[dict] = None) -> None:
             self.send_response(status)
@@ -357,6 +360,9 @@ def make_handler(session: LiveSession):
             n = int(self.headers.get("Content-Length", 0) or 0)
             return json.loads(self.rfile.read(n) or b"{}")
 
+        def _query(self) -> dict:
+            return {k: v[-1] for k, v in urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).items()}
+
         def do_GET(self) -> None:  # noqa: N802
             path = self.path.split("?", 1)[0]
             if path in ("/", "/index.html"):
@@ -369,6 +375,19 @@ def make_handler(session: LiveSession):
             elif path == "/api/compare":
                 self._json(session.last_compare or {"error": "no comparison run yet"},
                            200 if session.last_compare else 404)
+            elif path == "/api/hw/info":
+                self._json(hw.info())
+            elif path == "/api/hw/health":
+                try:
+                    self._json(hw.health(self._query().get("host"), self._query().get("port")))
+                except ValueError as exc:
+                    self._json({"error": str(exc)}, 400)
+            elif path == "/api/hw/log":
+                q = self._query()
+                try:
+                    self._json(hw.entries(int(q.get("since") or 0), int(q["epoch"]) if q.get("epoch") else None))
+                except ValueError as exc:
+                    self._json({"error": str(exc)}, 400)
             elif path == "/api/race":
                 q = {k: v[-1] for k, v in urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).items()}
                 try:
@@ -391,6 +410,10 @@ def make_handler(session: LiveSession):
                     self._json(session.call(int(body["src"]), int(body.get("dst", body.get("target")))))
                 elif self.path == "/api/compare":
                     self._json(session.compare())
+                elif self.path == "/api/hw/allocate":
+                    self._json(hw.allocate(body))
+                elif self.path == "/api/hw/clear":
+                    self._json(hw.clear())
                 else:
                     self._json({"error": "not found"}, 404)
             except (ValueError, KeyError, TypeError) as exc:  # ContractError is a ValueError
@@ -403,11 +426,13 @@ def make_handler(session: LiveSession):
 
 
 def serve(cfg: SimConfig, host: str = "127.0.0.1", port: int = 8765, open_browser: bool = False,
-          autostart: bool = False) -> tuple[ThreadingHTTPServer, LiveSession]:
+          autostart: bool = False, hw_host: str = DEFAULT_HW_HOST,
+          hw_port: int = 80) -> tuple[ThreadingHTTPServer, LiveSession]:
     session = LiveSession(cfg)
     session.running = autostart
     session.start()
-    srv = ThreadingHTTPServer((host, port), make_handler(session))
+    session.hw = HardwareInspector(session, hw_host, hw_port)
+    srv = ThreadingHTTPServer((host, port), make_handler(session, session.hw))
     srv.daemon_threads = True
     if open_browser:
         webbrowser.open(f"http://{host}:{srv.server_address[1]}")
@@ -439,7 +464,8 @@ def main(argv: Optional[list[str]] = None) -> None:
     if a.esp32_port:
         esp["port"] = a.esp32_port
     cfg = cfg.with_overrides(simulation=sim, esp32=esp)
-    srv, session = serve(cfg, a.host, a.port, a.open, a.autostart)
+    srv, session = serve(cfg, a.host, a.port, a.open, a.autostart,
+                         hw_host=a.esp32_host or DEFAULT_HW_HOST, hw_port=a.esp32_port or 80)
     print(f"Dashboard: http://{a.host}:{srv.server_address[1]}  (Ctrl+C to stop)")
     try:
         srv.serve_forever()
